@@ -72,7 +72,7 @@ export function SidebarToggleButton() {
 					onClick={() => window.dispatchEvent(new CustomEvent(TOGGLE_SIDEBAR_EVENT))}>
 					<PanelLeft strokeWidth={1.75} />
 					{hint && (
-						<span aria-hidden className="absolute end-1 top-1 h-2 w-2 rounded-full bg-primary-strong ring-2 ring-card motion-safe:animate-pulse" />
+						<span aria-hidden className="absolute end-1 top-1 h-2 w-2 rounded-full bg-primary-strong ring-2 ring-card" />
 					)}
 				</Button>
 			</TooltipTrigger>

@@ -1,13 +1,15 @@
 name: Release
 
-# Builds the Intel Mac and Windows downloads and attaches them to an existing
-# release; the Apple Silicon zip is built locally, on the machine DIBE is developed on.
+# Builds both Mac downloads and the Windows installer into a DRAFT release, signs the update
+# packages, writes latest.json and only then publishes: installed apps never see a release
+# whose files are still missing. The Android APK is uploaded to the draft by hand first.
+# Setup (keys, certificate, secrets) is in docs/RELEASING.md.
 
 on:
     workflow_dispatch:
         inputs:
             tag:
-                description: 'Existing release to attach the builds to (for example: v1.2.0)'
+                description: 'Existing DRAFT release to build and publish (for example: v1.5.0)'
                 required: true
                 type: string
 
@@ -15,13 +17,49 @@ permissions:
     contents: write
 
 jobs:
+    preflight:
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            TAG: ${{ inputs.tag }}
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: astral-sh/setup-uv@v5
+
+            - name: Check the version, the updater settings and the draft
+              env:
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+                  MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+                  MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+              run: |
+                  fail() { echo "::error::$1"; exit 1; }
+                  conf=desktop/src-tauri/tauri.conf.json
+                  [ "v$(jq -r .version $conf)" = "$TAG" ] || fail "$conf is version $(jq -r .version $conf), not $TAG"
+                  # A release without these would install, and never update again.
+                  [ "$(jq '.plugins.updater.endpoints | length' $conf)" -gt 0 ] || fail "the updater has no endpoint (docs/RELEASING.md)"
+                  # The key inherited from Vibe: nobody here holds its private half.
+                  jq -r .plugins.updater.pubkey $conf | base64 -d | grep -q FE52D6B153854188 && fail "the updater still has Vibe's public key (docs/RELEASING.md)"
+                  [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || fail "secret TAURI_SIGNING_PRIVATE_KEY is not set"
+                  [ -n "$MACOS_CERT_P12" ] && [ -n "$MACOS_SIGN_IDENTITY" ] || fail "the macOS signing secrets are not set"
+                  [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ] || fail "$TAG must be an existing draft release"
+
+            - name: Check the manifest script
+              run: uv run scripts/release/latest_json.py --self-test
+
     build:
+        needs: preflight
         timeout-minutes: 120
         strategy:
             fail-fast: false
             matrix:
                 include:
+                    - runner: macos-15
+                      triple: aarch64-apple-darwin
+                      mac_name: macos-arm64
+                      bundles: app
                     - runner: macos-15-intel
+                      mac_name: macos-intel
                       triple: x86_64-apple-darwin
                       # Same as the server release: no speaker diarization on Intel Macs.
                       cargo_flags: --no-default-features
@@ -86,17 +124,53 @@ jobs:
               run: pnpm exec tauri build --bundles ${{ matrix.bundles }}
               working-directory: desktop
 
+            # One fixed self-signed certificate for every release: macOS then sees each update as the
+            # same app and keeps its microphone and system-audio permissions.
+            - name: Import the signing certificate
+              if: runner.os == 'macOS'
+              env:
+                  MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+                  MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+              run: |
+                  keychain="$RUNNER_TEMP/signing.keychain-db"
+                  password="$(openssl rand -hex 24)"
+                  echo "$MACOS_CERT_P12" | base64 -d > "$RUNNER_TEMP/cert.p12"
+                  security create-keychain -p "$password" "$keychain"
+                  security set-keychain-settings -lut 21600 "$keychain"
+                  security unlock-keychain -p "$password" "$keychain"
+                  security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+                  security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+                  security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+                  rm "$RUNNER_TEMP/cert.p12"
+
+            # Sign first, package second: the update package must hold the signed app.
             - name: Package the macOS app
               if: runner.os == 'macOS'
+              env:
+                  MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
               run: |
-                  # Ad-hoc, as `chore upgrade` does: a real signature needs an Apple Developer ID.
                   app=target/release/bundle/macos/DIBE.app
-                  codesign --force --deep --sign - --entitlements desktop/src-tauri/entitlements.plist "$app"
-                  ditto -c -k --keepParent "$app" "DIBE-${TAG#v}-macos-intel.zip"
+                  codesign --force --deep --sign "$MACOS_SIGN_IDENTITY" --entitlements desktop/src-tauri/entitlements.plist "$app"
+                  codesign --verify --deep --strict "$app"
+                  name="DIBE-${TAG#v}-${{ matrix.mac_name }}"
+                  ditto -c -k --keepParent "$app" "$name.zip"
+                  COPYFILE_DISABLE=1 tar -czf "$name.app.tar.gz" -C "$(dirname "$app")" DIBE.app
 
             - name: Package the Windows installer
               if: runner.os == 'Windows'
               run: cp target/release/bundle/nsis/*-setup.exe "DIBE-${TAG#v}-windows-x64-setup.exe"
+
+            - name: Sign the update package
+              env:
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+              run: |
+                  for package in DIBE-*.app.tar.gz DIBE-*-setup.exe; do
+                      [ -f "$package" ] || continue
+                      # Relative: a bash-style absolute path means nothing to the Windows build of the CLI.
+                      pnpm --dir desktop exec tauri signer sign "../$package"
+                      test -s "$package.sig"
+                  done
 
             # A build can pass and still not start, for instance on a missing library.
             - name: Check that the macOS app starts
@@ -120,3 +194,32 @@ jobs:
 
             - name: Attach to the release
               run: gh release upload "$TAG" DIBE-* --clobber
+
+    publish:
+        needs: build
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            TAG: ${{ inputs.tag }}
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: astral-sh/setup-uv@v5
+
+            # The website's Android link points at the latest release, so the APK must be in this one.
+            - name: Check that the Android APK is in the draft
+              run: |
+                  gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx dibe-android-arm64.apk \
+                      || { echo "::error::upload dibe-android-arm64.apk to the draft, then re-run this job"; exit 1; }
+
+            - name: Write latest.json
+              run: |
+                  gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir packages \
+                      --pattern 'DIBE-*.app.tar.gz*' --pattern 'DIBE-*-setup.exe*'
+                  uv run scripts/release/latest_json.py "$TAG" packages > latest.json
+                  cat latest.json
+
+            - name: Publish
+              run: |
+                  gh release upload "$TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber
+                  gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
