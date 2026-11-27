@@ -5,6 +5,8 @@
  * is not shown. Port of android/.../ui/transcript/Visual.kt and ai/VisualPass.kt; keep them in step.
  */
 
+import { legacyTables, splitCells as cells, textDirection } from './markdown-tables'
+
 export interface ChartRow {
 	label: string
 	value: number
@@ -29,12 +31,8 @@ export type Visual =
 	| { kind: 'timeline'; title: string; events: TimelineEvent[] }
 	/** Starts at `start`, else the first node. */
 	| { kind: 'tree'; title: string; start: string; nodes: Record<string, TreeNode> }
-	/** The first row names the columns; each later row is one item. */
-	| { kind: 'compare'; title: string; header: string[]; rows: string[][] }
 
 const MAX_ROWS = 8
-/** A comparison is also every Markdown table (see `tablesAsVisuals`), which runs longer than a chart. */
-const MAX_TABLE_ROWS = 30
 const META = /^\s*(title|type|after)\s*:\s*(.*)$/i
 const NUMBER = /-?\d+(?:[.,]\d+)?/
 const HEX = /^#?([0-9a-fA-F]{6})$/
@@ -43,13 +41,6 @@ const HEX = /^#?([0-9a-fA-F]{6})$/
 export function visualKind(info: string): string | null {
 	return /(?:^|language-)dibe[:-]([a-z]+)$/i.exec(info.trim())?.[1]?.toLowerCase() ?? null
 }
-
-const cells = (line: string) =>
-	line
-		.trim()
-		.replace(/^\|+|\|+$/g, '')
-		.split('|')
-		.map((cell) => cell.trim())
 
 export function parseVisual(kind: string, body: string): Visual | null {
 	const meta: Record<string, string> = {}
@@ -72,9 +63,6 @@ export function parseVisual(kind: string, body: string): Visual | null {
 		case 'tree':
 		case 'decision-tree':
 			return tree(title, rows)
-		case 'compare':
-		case 'table':
-			return compare(title, rows)
 		default:
 			return null
 	}
@@ -170,13 +158,6 @@ function tree(title: string, lines: string[]): Visual | null {
 	return { kind: 'tree', title, start: 'start' in nodes ? 'start' : ids[0], nodes }
 }
 
-function compare(title: string, lines: string[]): Visual | null {
-	const rows = lines.filter((line) => !/^[\s|:-]+$/.test(line)).map(cells).filter((row) => row[0])
-	if (rows.length < 2 || rows[0].length < 2) return null
-	const header = rows[0]
-	return { kind: 'compare', title, header, rows: rows.slice(1, MAX_TABLE_ROWS + 1).map((row) => header.map((_, i) => row[i] ?? '')) }
-}
-
 /** Every ```` ```dibe:… ```` block, closed. */
 const FENCED = /^[ \t]*`{3,}[ \t]*dibe[:-]([a-zA-Z]+)[ \t]*\n([\s\S]*?)\n[ \t]*`{3,}[ \t]*$/gm
 
@@ -203,44 +184,13 @@ function asMarkdown(visual: Visual): string {
 				for (const [label, target] of node.choices) lines.push(`  - ${label} → ${visual.nodes[target]?.title ?? target}`)
 			}
 			break
-		case 'compare':
-			for (const row of visual.rows) {
-				lines.push(`- **${row[0]}**`)
-				row.slice(1).forEach((cell, c) => cell.trim() && lines.push(`  - ${visual.header[c + 1]}: ${cell}`))
-			}
-			break
 	}
 	return lines.join('\n')
 }
 
-const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/
-
-/**
- * Every Markdown table as a comparison visual. No renderer here draws tables (the screen, PDF, Word
- * and HTML all showed the pipes), and a table is exactly a comparison: a header row, then one row per item.
- */
-export function tablesAsVisuals(markdown: string): string {
-	const lines = markdown.split('\n')
-	const out: string[] = []
-	let fenced = false
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i]
-		if (/^\s*`{3,}/.test(line)) fenced = !fenced
-		const separator = lines[i + 1] ?? ''
-		if (!fenced && line.includes('|') && separator.includes('|') && TABLE_SEPARATOR.test(separator)) {
-			let end = i + 2
-			while (end < lines.length && lines[end].includes('|') && lines[end].trim()) end++
-			const rows = [line, ...lines.slice(i + 2, end)].map((row) => row.replace(/\*\*|__/g, ''))
-			out.push('```dibe:compare', ...rows, '```')
-			i = end - 1
-		} else out.push(line)
-	}
-	return out.join('\n')
-}
-
 /** [markdown] with every visual written out as plain Markdown, for files that can't draw it. */
 export function visualsAsMarkdown(markdown: string): string {
-	return tablesAsVisuals(markdown).replace(FENCED, (_, kind: string, body: string) => {
+	return legacyTables(markdown).replace(FENCED, (_, kind: string, body: string) => {
 		const visual = parseVisual(kind.toLowerCase(), body)
 		return visual ? asMarkdown(visual) : ''
 	})
@@ -253,7 +203,7 @@ export function visualsAsMarkdown(markdown: string): string {
  */
 export function withVisualMarks(markdown: string): { text: string; visuals: Visual[] } {
 	const visuals: Visual[] = []
-	const text = tablesAsVisuals(markdown).replace(FENCED, (_, kind: string, body: string) => {
+	const text = legacyTables(markdown).replace(FENCED, (_, kind: string, body: string) => {
 		const visual = parseVisual(kind.toLowerCase(), body)
 		if (!visual) return ''
 		visuals.push(visual)
@@ -280,16 +230,18 @@ export function visualDirection(visual: Visual): 'rtl' | 'ltr' | null {
 				? visual.layers.flat().join()
 				: visual.kind === 'timeline'
 					? visual.events.map((event) => event.title).join()
-					: visual.kind === 'tree'
-						? Object.values(visual.nodes).map((node) => node.title).join()
-						: visual.header.join())
-	const strong = /[\p{Script=Hebrew}\p{Script=Arabic}]|[\p{L}]/u.exec(text)?.[0]
-	if (!strong) return null
-	return /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(strong) ? 'rtl' : 'ltr'
+					: Object.values(visual.nodes).map((node) => node.title).join())
+	return textDirection(text)
 }
+
+/** Added to every summary request, so a prompt the user saved long ago gets tables too. */
+export const TABLE_RULE = 'When the content compares two or more items across the same attributes, present that comparison as a Markdown table; otherwise do not use tables.'
 
 /** Presets whose output is not a summary get no visuals. */
 export const visualsApply = (prompt: string) => !/^[\s\S]{0,200}\bTranslate this transcript\b/.test(prompt)
+
+/** The prompt a summary is asked with: the table rule too, unless the output is not a summary. */
+export const summaryTemplate = (template: string) => (visualsApply(template) ? `${TABLE_RULE}\n\n${template}` : template)
 
 /** The second pass after a summary; `{summary}` and `{transcript}` are filled by the caller. */
 export const VISUAL_PROMPT = `Output only the requested content. No introductions, explanations, or commentary.
@@ -301,7 +253,7 @@ Choose the kind by what the content holds:
 - a process, or causes and their effects: flow
 - dates, deadlines, phases or an order of events: timeline
 - a choice the listener faces, with its outcomes: tree
-- two or more options, approaches or people side by side: compare
+Comparisons belong in the summary's tables, so never draw one.
 
 Put each visual under the heading whose section it explains.
 
@@ -345,15 +297,6 @@ b::Outcome B
 What it means.
 \`\`\`
 
-A comparison, for two or more approaches, options, positions or people set side by side. The first row names the columns; each later row is one item.
-\`\`\`dibe:compare
-after: <heading>
-title: <title>
-Approach | Main idea | Weakness
-First | ... | ...
-Second | ... | ...
-\`\`\`
-
 Do not repeat a kind unless the content clearly calls for it. Only blocks, nothing between them.
 
 <summary>
@@ -366,7 +309,7 @@ Do not repeat a kind unless the content clearly calls for it. Only blocks, nothi
 
 /** A `#` heading, or a line that is only bold (`**Key points:**`), which models often write instead. */
 /** For a question's answer: the same formats, without `after:`, since an answer has no sections. */
-export const ASK_VISUALS = `When a visual would make the answer clearer (numbers said in the recording, a process, an order of events, a choice, options side by side), add it as a fenced block in one of these formats, with its text in {language}. Use a comparison block instead of a Markdown table.
+export const ASK_VISUALS = `When a visual would make the answer clearer (numbers said in the recording, a process, an order of events, a choice), add it as a fenced block in one of these formats, with its text in {language}. For items compared side by side, use a Markdown table.
 
 ${VISUAL_PROMPT.slice(VISUAL_PROMPT.indexOf('A chart,'), VISUAL_PROMPT.indexOf('Do not repeat'))
 	.replace(/^after: .*\n/gm, '')

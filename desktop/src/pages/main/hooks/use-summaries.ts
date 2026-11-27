@@ -17,7 +17,7 @@ import {
 } from '~/lib/ai'
 import { isAutoProjectName } from '~/lib/project-name'
 import { asText } from '~/lib/transcript'
-import { ASK_VISUALS, mergeVisuals, VISUAL_PROMPT, visualsApply } from '~/lib/visuals'
+import { ASK_VISUALS, mergeVisuals, VISUAL_PROMPT, visualsApply, summaryTemplate } from '~/lib/visuals'
 import { usePreferenceProvider } from '~/providers/preference'
 import type { Job, TranscribeQueue } from './use-transcribe-queue'
 
@@ -153,21 +153,22 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 			setShowSummary(job.id)
 			try {
 				const values = { language: appLanguageName(), speakers: speakersOf(job) }
-				const frame = fillPrompt(template, { ...values, transcript: '' })
+				const request = summaryTemplate(template)
+				const frame = fillPrompt(request, { ...values, transcript: '' })
 				const chunks = chunkLines(transcriptOf(job).split('\n'), frame, connection.contextTokens)
 				let source = chunks[0]
 				if (chunks.length > 1) {
 					const parts: string[] = []
 					for (const [index, chunk] of chunks.entries()) {
 						setProgressFor(job.id, { done: index, total: chunks.length })
-						parts.push((await client.ask(fillPrompt(template, { ...values, transcript: chunk }))).trim())
+						parts.push((await client.ask(fillPrompt(request, { ...values, transcript: chunk }))).trim())
 					}
 					setProgressFor(job.id, { done: chunks.length, total: chunks.length })
 					source = joinParts(parts)
 				}
 				let text = ''
 				await client.stream(
-					inlineTextFiles(fillPrompt(template, { ...values, transcript: source }), files),
+					inlineTextFiles(fillPrompt(request, { ...values, transcript: source }), files),
 					(token) => {
 						text += token
 						setDraft(job.id, text)

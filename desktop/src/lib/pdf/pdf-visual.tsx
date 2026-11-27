@@ -42,19 +42,13 @@ export function PdfVisual({ visual, ink, fallback }: { visual: Visual; ink: PdfI
 	const kind = visual.kind
 	return (
 		<View
-			wrap={kind === 'compare' || kind === 'timeline'}
+			wrap={kind === 'timeline'}
 			style={{ marginTop: 16, paddingVertical: 14, paddingHorizontal: 16, backgroundColor: ink.tint, borderRadius: 10 }}>
 			{visual.title.trim() !== '' && <Text style={{ ...bold, fontSize: 11.5, color: ink.accent, marginBottom: 10 }}>{visual.title}</Text>}
 			{kind === 'chart' && (visual.pie ? <Donut visual={visual} row={row} text={text} bold={bold} /> : <Bars visual={visual} row={row} text={text} bold={bold} dir={dir} ink={ink} />)}
 			{kind === 'flow' && <Flow visual={visual} text={text} ink={ink} />}
 			{kind === 'timeline' && <Timeline visual={visual} row={row} text={text} small={small} bold={bold} />}
 			{kind === 'tree' && <Tree visual={visual} text={text} small={small} bold={bold} dir={dir} />}
-			{kind === 'compare' &&
-				(visual.header.length <= 4 ? (
-					<Table visual={visual} text={text} bold={bold} row={row} ink={ink} />
-				) : (
-					<Compare visual={visual} text={text} small={small} bold={bold} dir={dir} />
-				))}
 		</View>
 	)
 }
@@ -159,47 +153,6 @@ function Tree({ visual, text, small, bold, dir }: { visual: Of<'tree'>; text: Te
 					{`${label} – ${visual.nodes[target]?.title ?? target}`}
 				</Text>
 			))}
-		</View>
-	))
-}
-
-/** A comparison of a few columns, and every Markdown table, as a table: a header over hairline-ruled rows. */
-function Table({ visual, text, bold, row, ink }: { visual: Of<'compare'>; text: TextStyle; bold: TextStyle; row: 'row' | 'row-reverse'; ink: PdfInk }) {
-	// The first column names the item; the others carry the longer text.
-	const flex = (c: number) => (c === 0 ? 1 : 1.6)
-	const cells = (values: string[], style: (column: number) => TextStyle) =>
-		values.map((value, c) => (
-			<Text key={c} style={{ ...style(c), flex: flex(c), paddingHorizontal: 5, lineHeight: 1.45 }}>
-				{value}
-			</Text>
-		))
-	return (
-		<View>
-			<View style={{ flexDirection: row, paddingBottom: 6, borderBottomWidth: 1.5, borderBottomColor: ink.accent }}>{cells(visual.header, () => ({ ...bold, color: ink.accent }))}</View>
-			{visual.rows.map((values, i) => (
-				<View key={i} wrap={false} style={{ flexDirection: row, paddingVertical: 6, borderBottomWidth: i < visual.rows.length - 1 ? 0.75 : 0, borderBottomColor: ink.line }}>
-					{cells(values, (c) => (c === 0 ? bold : text))}
-				</View>
-			))}
-		</View>
-	)
-}
-
-function Compare({ visual, text, small, bold, dir }: { visual: Of<'compare'>; text: TextStyle; small: TextStyle; bold: TextStyle; dir: Dir }) {
-	const edge = dir === 'rtl' ? 'borderRightWidth' : 'borderLeftWidth'
-	const edgeColor = dir === 'rtl' ? 'borderRightColor' : 'borderLeftColor'
-	const pad = dir === 'rtl' ? 'paddingRight' : 'paddingLeft'
-	return visual.rows.map((item, i) => (
-		<View key={i} wrap={false} style={{ marginTop: i ? 8 : 0, [edge]: 3, [edgeColor]: colorOf(i), borderStyle: 'solid', [pad]: 8 }}>
-			<Text style={{ ...bold, color: colorOf(i) }}>{item[0]}</Text>
-			{item.slice(1).map((cell, c) =>
-				cell.trim() ? (
-					<View key={c} style={{ marginTop: 2 }}>
-						<Text style={small}>{visual.header[c + 1]}</Text>
-						<Text style={text}>{cell}</Text>
-					</View>
-				) : null,
-			)}
 		</View>
 	))
 }

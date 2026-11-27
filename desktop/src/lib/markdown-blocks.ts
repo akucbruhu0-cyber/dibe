@@ -1,14 +1,16 @@
+import { tableAt, textDirection, type TableCells } from './markdown-tables'
 import { visualsAsMarkdown } from './visuals'
+
 /**
  * The Markdown an AI summary is written in, read into blocks that every export draws in its own
  * terms: Word paragraphs, PDF views, HTML elements or plain lines. Without this the files showed
  * the marks themselves (`### title`, `**bold**`, `---`).
  *
  * The subset CommonMark summaries use: ATX headings, paragraphs, `-`/`*`/`+` and numbered lists
- * (nested by indent), `>` quotes, rules, and bold, italic, code and links inside the text. The app's
- * own summary view (react-markdown) shows the same subset, so the file matches the screen.
+ * (nested by indent), `>` quotes, tables, rules, and bold, italic, code and links inside the text. The
+ * app's own summary view (react-markdown) shows the same subset, so the file matches the screen.
  */
-// ponytail: no tables, fenced code or backslash escapes; react-markdown here renders none of them either.
+// ponytail: no fenced code or backslash escapes outside table cells; summaries don't write them.
 
 export interface Run {
 	text: string
@@ -24,7 +26,10 @@ export type Block =
 	| { type: 'bullet'; depth: number; runs: Run[] }
 	| { type: 'number'; depth: number; marker: string; runs: Run[] }
 	| { type: 'quote'; runs: Run[] }
+	| { type: 'table'; header: Run[][]; rows: Run[][][] }
 	| { type: 'rule' }
+
+export type TableBlock = Extract<Block, { type: 'table' }>
 
 export type ListBlock = Extract<Block, { type: 'bullet' | 'number' }>
 
@@ -47,16 +52,28 @@ type Raw =
 	| { type: 'paragraph' | 'quote'; text: string }
 	| { type: 'bullet'; depth: number; text: string }
 	| { type: 'number'; depth: number; marker: string; text: string }
+	| ({ type: 'table-raw' } & TableCells)
 	| { type: 'rule' }
 
 export function parseMarkdown(markdown: string): Block[] {
 	const raw: Raw[] = []
 	/** The block a following line continues; a blank line or any other block closes it. */
-	let open: Exclude<Raw, { type: 'rule' | 'heading-raw' }> | null = null
+	let open: Exclude<Raw, { type: 'rule' | 'heading-raw' | 'table-raw' }> | null = null
+	let fenced = false
 
-	for (const line of visualsAsMarkdown(markdown.replace(/\r\n?/g, '\n')).split('\n')) {
+	const lines = visualsAsMarkdown(markdown.replace(/\r\n?/g, '\n')).split('\n')
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index]
 		if (!line.trim()) {
 			open = null
+			continue
+		}
+		if (/^\s*`{3,}/.test(line)) fenced = !fenced
+		const table = fenced ? null : tableAt(lines, index)
+		if (table) {
+			raw.push({ type: 'table-raw', header: table.header, rows: table.rows })
+			open = null
+			index = table.end - 1
 			continue
 		}
 		let match: RegExpMatchArray | null
@@ -84,6 +101,10 @@ export function parseMarkdown(markdown: string): Block[] {
 	return raw.map((block): Block => {
 		if (block.type === 'rule') return block
 		if (block.type === 'heading-raw') return { type: 'heading', rank: block.level - top, runs: parseInline(block.text) }
+		if (block.type === 'table-raw') {
+			const cells = (row: string[]) => row.map((cell) => parseInline(cell))
+			return { type: 'table', header: cells(block.header), rows: block.rows.map(cells) }
+		}
 		const { text, ...rest } = block
 		return { ...rest, runs: parseInline(text.trim()) } as Block
 	})
@@ -116,6 +137,34 @@ export function runsText(runs: Run[]) {
 	return runs.map((run) => run.text).join('')
 }
 
+/** The table's own reading direction, or null when it holds only numbers and marks. */
+export function tableDirection(table: TableBlock) {
+	return textDirection([table.header, ...table.rows].flat().map(runsText).join(' '))
+}
+
+/** Each column's share of a page's width: by its longest text, within limits that keep every column readable. */
+export function columnWeights(table: TableBlock) {
+	return table.header.map((_, c) => Math.min(40, Math.max(10, ...[table.header, ...table.rows].map((row) => runsText(row[c]).length))))
+}
+
+/** A table without columns, for plain text: one list per row, each value under its column's name. */
+function tableText(table: TableBlock) {
+	const header = table.header.map(runsText)
+	if (!table.rows.length) return header.filter(Boolean).join(' · ')
+	return table.rows
+		.map((row) =>
+			row
+				.flatMap((cell, c) => {
+					const value = runsText(cell)
+					return value ? [header[c] ? `${header[c]}: ${value}` : value] : []
+				})
+				.map((item, i) => `${i ? '  ' : ''}• ${item}`)
+				.join('\n'),
+		)
+		.filter(Boolean)
+		.join('\n')
+}
+
 /** Plain text: the words, with lists as `•` and numbers, for the formats that have no styling. */
 export function markdownToText(markdown: string): string {
 	const out: string[] = []
@@ -128,7 +177,9 @@ export function markdownToText(markdown: string): string {
 				? `${'  '.repeat(block.depth)}• ${runsText(block.runs)}`
 				: block.type === 'number'
 					? `${'  '.repeat(block.depth)}${block.marker} ${runsText(block.runs)}`
-					: runsText(block.runs)
+					: block.type === 'table'
+						? tableText(block)
+						: runsText(block.runs)
 		// The items of one list stay together; everything else is a paragraph of its own.
 		if (out.length) out.push(list && previous?.type === block.type ? '\n' : '\n\n')
 		out.push(line)
@@ -174,6 +225,14 @@ function listHtml(items: ListBlock[]) {
 	return html
 }
 
+function tableHtml(table: TableBlock) {
+	const direction = tableDirection(table)
+	const row = (cells: Run[][], tag: 'th' | 'td') => `<tr>${cells.map((cell) => `<${tag} dir="auto">${runsHtml(cell)}</${tag}>`).join('')}</tr>`
+	const body = table.rows.map((cells) => row(cells, 'td')).join('')
+	// The wrapper scrolls a wide table inside itself, so the page never scrolls sideways.
+	return `<div class="table-wrap"><table${direction ? ` dir="${direction}"` : ''}><thead>${row(table.header, 'th')}</thead><tbody>${body}</tbody></table></div>`
+}
+
 /** HTML elements; the largest heading becomes `<h{topLevel}>`, under the page's own headings. */
 export function markdownToHtml(markdown: string, topLevel: number): string {
 	const out: string[] = []
@@ -189,6 +248,7 @@ export function markdownToHtml(markdown: string, topLevel: number): string {
 			const level = Math.min(topLevel + block.rank, 6)
 			out.push(`<h${level}>${runsHtml(block.runs)}</h${level}>`)
 		} else if (block.type === 'rule') out.push('<hr>')
+		else if (block.type === 'table') out.push(tableHtml(block))
 		else if (block.type === 'quote') out.push(`<blockquote>${runsHtml(block.runs)}</blockquote>`)
 		else out.push(`<p>${runsHtml(block.runs)}</p>`)
 	}

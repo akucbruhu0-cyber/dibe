@@ -1,6 +1,7 @@
 import type { TextFormat } from '~/components/format-select'
 import { meetingFrontmatter, type Meeting } from '~/lib/calendar'
 import { markdownToHtml, markdownToText } from '~/lib/markdown-blocks'
+import { legacyTables } from '~/lib/markdown-tables'
 import { DARK_INK, LIGHT_INK, visualToSvg } from '~/lib/visual-svg'
 import { withVisualMarks } from '~/lib/visuals'
 import { formatTimestamp, speakerName, type Segment, type SpeakerNames } from '~/lib/transcript'
@@ -98,7 +99,9 @@ function serializeMarkdown(segments: Segment[], summary: string, options: Transc
 		.join('\n\n')
 	const content = sectioned(transcript, summary, options, (heading) => `## ${heading}`)
 	const body = options.title.trim() ? `# ${options.title.trim()}\n\n${content}` : content
-	return options.meeting ? meetingFrontmatter(options.meeting) + body : body
+	// Older summaries wrote comparisons as `dibe:compare` blocks, which no Markdown reader draws.
+	const readable = legacyTables(body)
+	return options.meeting ? meetingFrontmatter(options.meeting) + readable : readable
 }
 
 function subtitleText(segment: Segment, options: TranscriptExportOptions) {
@@ -176,7 +179,7 @@ function serializeHtml(segments: Segment[], summary: string, options: Transcript
 		'<meta charset="utf-8">',
 		`<meta name="color-scheme" content="${dark ? 'dark' : 'light'}">`,
 		`<title>${escapeHtml(title)}</title>`,
-		`<style>:root{color-scheme:${dark ? 'dark' : 'light'}}html,body{min-height:100%;margin:0;background:${palette.background};color:${palette.foreground}}.html{box-sizing:border-box;min-height:100vh;font-family:Roboto,Arial,sans-serif;max-width:1000px;margin:auto;padding:22px;line-height:1.5;background:${palette.background};color:${palette.foreground}}.html h1{text-align:center;color:${palette.primary}}.html h2{border-bottom:1px solid ${palette.border};padding-bottom:.35rem}.html .segment{margin-top:18px}.html .metadata{font-size:.8rem;font-weight:600;color:${palette.muted}}.html .segment p,.html .summary p{white-space:normal}.html .summary hr{border:0;border-top:1px solid ${palette.border};margin:1.25rem 0}.html .summary blockquote{margin:0;padding-inline-start:1rem;border-inline-start:3px solid ${palette.border};color:${palette.muted}}.html .summary ul,.html .summary ol{padding-inline-start:1.5rem}.html .visual{margin:1.25rem 0}.html .thread .question{width:fit-content;max-width:85%;margin:1.75rem 0 .5rem;padding:.6rem 1rem;border-radius:18px;border-start-start-radius:4px;background:${palette.bubble};color:#1a1c1f}.html .visual svg{display:block;max-width:100%;height:auto}</style>`,
+		`<style>:root{color-scheme:${dark ? 'dark' : 'light'}}html,body{min-height:100%;margin:0;background:${palette.background};color:${palette.foreground}}.html{box-sizing:border-box;min-height:100vh;font-family:Roboto,Arial,sans-serif;max-width:1000px;margin:auto;padding:22px;line-height:1.5;background:${palette.background};color:${palette.foreground}}.html h1{text-align:center;color:${palette.primary}}.html h2{border-bottom:1px solid ${palette.border};padding-bottom:.35rem}.html .segment{margin-top:18px}.html .metadata{font-size:.8rem;font-weight:600;color:${palette.muted}}.html .segment p,.html .summary p{white-space:normal}.html .summary hr{border:0;border-top:1px solid ${palette.border};margin:1.25rem 0}.html .summary blockquote{margin:0;padding-inline-start:1rem;border-inline-start:3px solid ${palette.border};color:${palette.muted}}.html .summary ul,.html .summary ol{padding-inline-start:1.5rem}.html .table-wrap{overflow-x:auto;margin:1.25rem 0}.html table{width:100%;border-collapse:collapse}.html th,.html td{padding:.45rem .7rem;border:1px solid ${palette.border};text-align:start;vertical-align:top;font-variant-numeric:tabular-nums}.html th{background:${dark ? '#1d3a27' : '#cdebd5'}}.html .visual{margin:1.25rem 0}.html .thread .question{width:fit-content;max-width:85%;margin:1.75rem 0 .5rem;padding:.6rem 1rem;border-radius:18px;border-start-start-radius:4px;background:${palette.bubble};color:#1a1c1f}.html .visual svg{display:block;max-width:100%;height:auto}</style>`,
 		'</head>',
 		'<body>',
 		`<main class="html printable" dir="${options.direction}">`,

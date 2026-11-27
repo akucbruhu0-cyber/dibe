@@ -192,26 +192,6 @@ function tree(c: Canvas, visual: Of<'tree'>, y: number) {
 	return y
 }
 
-function compare(c: Canvas, visual: Of<'compare'>, y: number) {
-	visual.rows.forEach((row, i) => {
-		const color = colorOf(i)
-		// The text first, on its own layer, so the card under it can be sized to it.
-		const text = new Canvas(c.rtl, c.ink)
-		let bottom = text.block(PAD + 16, y + 6, row[0], INNER - 24, { weight: 700, fill: color })
-		row.slice(1).forEach((cell, col) => {
-			if (!cell.trim()) return
-			bottom = text.block(PAD + 16, bottom + 2, visual.header[col + 1], INNER - 24, { size: 12, fill: c.ink.muted })
-			bottom = text.block(PAD + 16, bottom, cell, INNER - 24)
-		})
-		bottom += 10
-		c.rect(PAD, y, INNER, bottom - y, `rx="10" fill="${c.ink.line}" fill-opacity="0.35"`)
-		c.rect(PAD, y, 4, bottom - y, `fill="${color}"`)
-		c.parts.push(...text.parts)
-		y = bottom + 10
-	})
-	return y
-}
-
 /** The visual as an SVG document, and its size in CSS pixels. */
 export function visualToSvg(visual: Visual, ink: SvgInk = LIGHT_INK): { svg: string; width: number; height: number } {
 	const c = new Canvas(visualDirection(visual) === 'rtl', ink)
@@ -229,9 +209,6 @@ export function visualToSvg(visual: Visual, ink: SvgInk = LIGHT_INK): { svg: str
 			break
 		case 'tree':
 			y = tree(c, visual, y)
-			break
-		case 'compare':
-			y = compare(c, visual, y)
 			break
 	}
 	const height = Math.ceil(y + PAD - 8)

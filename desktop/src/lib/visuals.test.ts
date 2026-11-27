@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { markedVisual, mergeVisuals, parseVisual, tablesAsVisuals, withVisualMarks, visualDirection, visualKind, visualsApply, visualsAsMarkdown, type Visual } from './visuals'
+import { ASK_VISUALS, markedVisual, mergeVisuals, parseVisual, summaryTemplate, TABLE_RULE, VISUAL_PROMPT, withVisualMarks, visualDirection, visualKind, visualsApply, visualsAsMarkdown, type Visual } from './visuals'
 import { parseMarkdown } from './markdown-blocks'
 
 /** The same cases as android/.../VisualTest.kt, so both apps read a summary the same way. */
@@ -19,7 +19,7 @@ describe('visuals', () => {
 		expect((parseVisual('flow', 'A -> B\nB -> A') as Extract<Visual, { kind: 'flow' }>).layers.flat()).toHaveLength(2)
 	})
 
-	it('reads trees, timelines and comparisons', () => {
+	it('reads trees and timelines', () => {
 		const tree = parseVisual('tree', 'start::מהו המוקד?\n- תיאוריה => t\n- שטח => e\n\nt::סקירה\nהשוואת מודלים.\n\ne::ראיונות') as Extract<Visual, { kind: 'tree' }>
 		expect(tree.start).toBe('start')
 		expect(tree.nodes.start.choices).toEqual([
@@ -28,8 +28,8 @@ describe('visuals', () => {
 		])
 		expect(tree.nodes.t.body).toBe('השוואת מודלים.')
 		expect(parseVisual('timeline', 'שבועיים | גיבוש | בחירת מאמרים\nסוף הסמסטר | הגשה')).toMatchObject({ events: [{}, { time: 'סוף הסמסטר', title: 'הגשה', detail: '' }] })
-		const compare = parseVisual('compare', '| גישה | רעיון |\n|---|---|\n| מינימליסטית | לוגיקה |\n| פרגמטית |')
-		expect(compare).toMatchObject({ header: ['גישה', 'רעיון'], rows: [['מינימליסטית', 'לוגיקה'], ['פרגמטית', '']] })
+		// A comparison is a Markdown table now, not a visual (see markdown-tables).
+		expect(parseVisual('compare', 'a | b\n1 | 2')).toBeNull()
 	})
 
 	it('knows a visual fence and its direction', () => {
@@ -64,11 +64,11 @@ describe('visuals', () => {
 		expect(tree?.kind === 'tree' && tree.nodes['התחלה'].choices).toEqual([['כן', 'אישור']])
 	})
 
-	it('turns Markdown tables into comparisons, but not inside code', () => {
-		const { visuals } = withVisualMarks('סיכום:\n\n| קטגוריה | הגדרה |\n| :--- | :--- |\n| **זמן** | משער |\n| איכות | רשלני |\n\nסוף')
-		expect(visuals).toEqual([{ kind: 'compare', title: '', header: ['קטגוריה', 'הגדרה'], rows: [['זמן', 'משער'], ['איכות', 'רשלני']] }])
-		const code = '```\n| a | b |\n|---|---|\n```'
-		expect(tablesAsVisuals(code)).toBe(code)
+	it('asks for tables in summaries and answers, never for comparison cards', () => {
+		expect(summaryTemplate('Write a concise summary of this transcript')).toBe(`${TABLE_RULE}\n\nWrite a concise summary of this transcript`)
+		expect(summaryTemplate('Output only…\n\nTranslate this transcript into {language}')).toBe('Output only…\n\nTranslate this transcript into {language}')
+		for (const prompt of [VISUAL_PROMPT, ASK_VISUALS]) expect(prompt).not.toMatch(/dibe:compare|comparison block/)
+		expect(ASK_VISUALS).toContain('use a Markdown table.')
 	})
 
 	it('writes visuals out for exports, and splits them for drawing', () => {

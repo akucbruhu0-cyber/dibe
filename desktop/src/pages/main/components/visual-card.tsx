@@ -47,7 +47,6 @@ export function VisualCard({ visual }: { visual: Visual }) {
 				{visual.kind === 'flow' && <Flow visual={visual} />}
 				{visual.kind === 'timeline' && <Timeline visual={visual} />}
 				{visual.kind === 'tree' && <Tree visual={visual} />}
-				{visual.kind === 'compare' && <Compare visual={visual} />}
 			</motion.figure>
 		</MotionConfig>
 	)
@@ -211,32 +210,6 @@ function Tree({ visual }: { visual: Of<'tree'> }) {
 				</motion.div>
 			</AnimatePresence>
 		</motion.div>
-	)
-}
-
-/** One card per compared item, side by side where there is room. */
-function Compare({ visual }: { visual: Of<'compare'> }) {
-	return (
-		<div className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(14rem,1fr))]">
-			{visual.rows.map((row, i) => {
-				const color = colorOf(i)
-				return (
-					<motion.div key={i} variants={rise} className="space-y-2 rounded-xl border-s-4 bg-muted/50 p-3.5" style={{ borderColor: color }}>
-						<p className="text-sm font-semibold" style={{ color }}>
-							{row[0]}
-						</p>
-						{row.slice(1).map((cell, c) =>
-							cell.trim() ? (
-								<div key={c}>
-									<p className="text-xs text-muted-foreground">{visual.header[c + 1]}</p>
-									<p className="text-sm">{cell}</p>
-								</div>
-							) : null,
-						)}
-					</motion.div>
-				)
-			})}
-		</div>
 	)
 }
 

@@ -159,3 +159,22 @@ describe('serializeTranscriptExport', () => {
 		expect(JSON.parse(serializeTranscriptExport('json', segments, undefined, { ...options, content: 'summary' }))).toHaveProperty('summary', '')
 	})
 })
+
+describe('tables in exports', () => {
+	const legacy = 'לפני\n\n```dibe:compare\nגישה | רעיון\nא | ב\n```'
+
+	it('writes an old comparison block as a Markdown table, in the summary and in answers', () => {
+		const markdown = serialize('md', { content: 'summary', thread: [{ question: 'מה?', answer: legacy }] }, legacy)
+
+		expect(markdown).not.toContain('dibe:compare')
+		expect(markdown.match(/\| גישה \| רעיון \|/g)).toHaveLength(2)
+	})
+
+	it('draws a table in HTML as a table', () => {
+		const html = serialize('html', { content: 'summary' }, '| a | b |\n|---|---|\n| 1 | 2 |')
+
+		expect(html).toContain('<table dir="ltr">')
+		expect(html).toContain('border-collapse:collapse')
+		expect(html).not.toContain('<svg')
+	})
+})

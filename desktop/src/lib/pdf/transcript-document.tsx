@@ -1,5 +1,5 @@
 import { Document, Page, StyleSheet, Text, View } from '@react-pdf/renderer'
-import { parseMarkdown, type Run } from '~/lib/markdown-blocks'
+import { columnWeights, parseMarkdown, tableDirection, type Run, type TableBlock } from '~/lib/markdown-blocks'
 import { markedVisual, withVisualMarks, type Visual } from '~/lib/visuals'
 import { PdfVisual } from './pdf-visual'
 import type { Segment } from '~/lib/transcript'
@@ -10,8 +10,8 @@ export const PDF_FONT = 'Rubik'
 
 /** The same palettes the HTML export uses, so the file matches the preview beside it; the accent is the app's green. */
 const PALETTES = {
-	dark: { background: '#181818', ink: '#ececec', muted: '#a3a3a3', accent: '#8fd3a6', line: '#3a3a3a', tint: '#232823', bubble: '#a9ddb8' },
-	light: { background: '#ffffff', ink: '#1a1c1f', muted: '#6e6e6e', accent: '#26794a', line: '#e3e6e3', tint: '#f1f7f2', bubble: '#bfe9cb' },
+	dark: { background: '#181818', ink: '#ececec', muted: '#a3a3a3', accent: '#8fd3a6', line: '#3a3a3a', tint: '#232823', bubble: '#a9ddb8', tableHead: '#1d3a27' },
+	light: { background: '#ffffff', ink: '#1a1c1f', muted: '#6e6e6e', accent: '#26794a', line: '#e3e6e3', tint: '#f1f7f2', bubble: '#bfe9cb', tableHead: '#cdebd5' },
 } as const
 
 type Palette = (typeof PALETTES)[keyof typeof PALETTES]
@@ -106,6 +106,42 @@ function RunsText({ runs, direction }: { runs: Run[]; direction: 'rtl' | 'ltr' }
 	))
 }
 
+/**
+ * A Markdown table with every column, reading in its own direction. Cells align to their start and are
+ * never justified: columns are too narrow for it. A row never splits across pages.
+ * ponytail: a single cell taller than a page would be clipped; split such rows if one ever appears.
+ */
+function PdfTable({ table, ink, fallback }: { table: TableBlock; ink: Palette; fallback: 'rtl' | 'ltr' }) {
+	const direction = tableDirection(table) ?? fallback
+	const weights = columnWeights(table)
+	const cell = { fontSize: table.header.length > 5 ? 8.5 : 10, lineHeight: 1.45, color: ink.ink, textAlign: direction === 'rtl' ? ('right' as const) : ('left' as const), direction }
+	const row = (cells: Run[][], key: number, header: boolean) => (
+		<View
+			key={key}
+			wrap={false}
+			// The header moves on with its first rows rather than ending a page alone.
+			minPresenceAhead={header ? 48 : undefined}
+			style={[
+				{ flexDirection: direction === 'rtl' ? 'row-reverse' : 'row' },
+				header ? { backgroundColor: ink.tableHead } : { borderTopWidth: 0.75, borderTopColor: ink.line },
+			]}>
+			{cells.map((runs, c) => (
+				<View key={c} style={{ flex: weights[c], paddingHorizontal: 6, paddingVertical: 5 }}>
+					<Text style={[cell, header ? { fontWeight: 700 } : {}]}>
+						<RunsText runs={runs} direction={direction} />
+					</Text>
+				</View>
+			))}
+		</View>
+	)
+	return (
+		<View style={{ marginTop: 12, borderWidth: 0.75, borderColor: ink.line, borderRadius: 8 }}>
+			{row(table.header, -1, true)}
+			{table.rows.map((cells, i) => row(cells, i, false))}
+		</View>
+	)
+}
+
 /** An AI summary (Markdown) as headings, paragraphs, lists, quotes and rules, with its visuals drawn. */
 function SummaryBlocks({ summary, styles, direction, ink }: { summary: string; styles: ReturnType<typeof sheet>; direction: 'rtl' | 'ltr'; ink: Palette }) {
 	const indent = direction === 'rtl' ? 'paddingRight' : 'paddingLeft'
@@ -114,6 +150,8 @@ function SummaryBlocks({ summary, styles, direction, ink }: { summary: string; s
 		const visual: Visual | null = block.type === 'paragraph' ? markedVisual(block.runs.map((run) => run.text).join(''), visuals) : null
 		if (visual) return <PdfVisual key={index} visual={visual} ink={ink} fallback={direction} />
 		switch (block.type) {
+			case 'table':
+				return <PdfTable key={index} table={block} ink={ink} fallback={direction} />
 			case 'heading':
 				return (
 					// A heading never ends a page alone: it moves to the next page with what it introduces.

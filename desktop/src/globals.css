@@ -292,6 +292,39 @@ html.dictation-indicator-window #root {
 		border-color: var(--border);
 	}
 
+/* A table the model wrote. Quiet: a mint header in a rounded frame, hairlines, no shadow. Cells are
+   never justified (columns are too narrow for it), and a wide table scrolls inside its own frame. */
+.md-table {
+	margin-block: 1.25em;
+	overflow-x: auto;
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	text-align: start;
+}
+.md-table table {
+	width: 100%;
+	border-collapse: collapse;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.55;
+}
+.md-table th,
+.md-table td {
+	min-width: 7em;
+	padding: 0.5em 0.8em;
+	text-align: start;
+	vertical-align: top;
+}
+.md-table th {
+	background: var(--mint);
+	font-weight: 600;
+}
+.md-table tr > * + * {
+	border-inline-start: 1px solid var(--border);
+}
+.md-table tbody tr > * {
+	border-top: 1px solid var(--border);
+}
+
 	::selection {
 		background: color-mix(in srgb, var(--forest) 18%, transparent);
 	}

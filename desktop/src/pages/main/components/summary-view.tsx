@@ -1,5 +1,4 @@
 import { ArrowUp, X } from 'lucide-react'
-import Markdown, { type Components } from 'react-markdown'
 import { useEffect, useRef, useState } from 'react'
 import { m } from '~/paraglide/messages.js'
 import { Button } from '~/components/ui/button'
@@ -10,24 +9,9 @@ import { usePreferenceProvider } from '~/providers/preference'
 import { useSession } from '../session'
 import type { Job } from '../hooks/use-transcribe-queue'
 import { textSizeClass, type TranscriptViewOptions } from '../hooks/use-transcript-view'
-import { parseVisual, tablesAsVisuals, visualKind } from '~/lib/visuals'
-import { VisualCard, VisualSkeleton } from './visual-card'
+import { VisualSkeleton } from './visual-card'
+import { SummaryMarkdown } from './summary-markdown'
 import { SparkIcon } from '~/components/spark-icon'
-
-/** A ```` ```dibe:… ```` block draws as a visual; one that doesn't parse is left out rather than shown raw. */
-const components: Components = {
-	pre({ node, children, ...rest }) {
-		const code = node?.children[0]
-		if (code?.type === 'element') {
-			const kind = visualKind(String((code.properties.className as string[] | undefined)?.[0] ?? ''))
-			if (kind) {
-				const visual = parseVisual(kind, code.children.map((child) => (child.type === 'text' ? child.value : '')).join(''))
-				return visual ? <VisualCard visual={visual} /> : null
-			}
-		}
-		return <pre {...rest}>{children}</pre>
-	},
-}
 
 /**
  * Markdown with a caret at the end while text is still arriving, or a chart skeleton while charts are.
@@ -36,7 +20,7 @@ const components: Components = {
 function Streaming({ text, size, drawing = false }: { text: string; size: TranscriptViewOptions['textSize']; drawing?: boolean }) {
 	return (
 		<div className={cn('prose prose-neutral text-justify max-w-none dark:prose-invert', textSizeClass[size])}>
-			<Markdown components={components}>{tablesAsVisuals(text)}</Markdown>
+			<SummaryMarkdown text={text} />
 			{drawing ? <VisualSkeleton /> : <span aria-hidden className="ms-0.5 inline-block h-[1em] w-[2px] bg-foreground/60 align-text-bottom" />}
 		</div>
 	)
@@ -109,7 +93,7 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 						) : job.summary ? (
 							// The models answer in markdown; render it rather than showing the syntax.
 							<div className={cn('prose prose-neutral text-justify max-w-none dark:prose-invert', textSizeClass[options.textSize])}>
-								<Markdown components={components}>{tablesAsVisuals(job.summary)}</Markdown>
+								<SummaryMarkdown text={job.summary} />
 							</div>
 						) : summarizing ? (
 							<p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -150,7 +134,7 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 												'prose prose-neutral text-justify mt-3 max-w-none ps-1 dark:prose-invert',
 												textSizeClass[options.textSize],
 											)}>
-											<Markdown components={components}>{tablesAsVisuals(entry.answer)}</Markdown>
+											<SummaryMarkdown text={entry.answer} />
 										</div>
 									</div>
 								))}

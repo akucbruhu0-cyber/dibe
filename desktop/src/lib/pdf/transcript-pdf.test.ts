@@ -132,6 +132,16 @@ describe('transcript pdf', () => {
 		expect(text).toContain('80%')
 	}, 30_000)
 
+	it('draws a wide, long Hebrew table with every column and row', async () => {
+		const header = ['קריטריון', 'מהירות', 'עלות', 'דיוק', 'פרטיות', 'נוחות', 'תמיכה']
+		const rows = Array.from({ length: 40 }, (_, i) => `| שורה${i} | גבוהה | נמוכה | 90% | מלאה | טובה | יש |`)
+		const summary = [`| ${header.join(' | ')} |`, `|${'---|'.repeat(header.length)}`, ...rows].join('\n')
+		const text = await extractText(await renderPdf(HEBREW, 'rtl', summary))
+
+		expect(text).not.toContain('|')
+		for (const label of [...header, 'שורה0', 'שורה39', '90%']) expect(text, label).toContain(label)
+	}, 30_000)
+
 	it('keeps the fonts embedded, so the text is real rather than an image', async () => {
 		const pdf = await renderPdf(HEBREW, 'rtl')
 		expect(Buffer.from(pdf).subarray(0, 5).toString()).toBe('%PDF-')
