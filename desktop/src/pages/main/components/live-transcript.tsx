@@ -8,6 +8,7 @@ import { Button } from '~/components/ui/button'
 import { Spinner } from '~/components/ui/spinner'
 import { CONFIG_KEYS } from '~/lib/config-keys'
 import { usePersisted } from '~/lib/config-store'
+import { finishWordAnimationsOnReturn, shouldAnimate } from '~/lib/live-motion'
 import { recordingErrorMessage } from '~/lib/recording-session'
 import { cn } from '~/lib/style'
 import { asSrt, asText, asVtt, formatTimestamp, type Segment } from '~/lib/transcript'
@@ -188,8 +189,12 @@ export function EditableTranscript({ state, edits, onEdit, still, asBlock }: Tra
 	const written = useRef(0)
 	// Lines already there when the view opened are read, not heard: only later ones rise in word by word.
 	const mounted = useRef(false)
+	// The partial as it was on screen at the previous commit.
+	const shownPartial = useRef<Segment | null>(null)
 	const { finals, partial } = state
 	const hasPartial = Boolean(partial)
+
+	useEffect(finishWordAnimationsOnReturn, [])
 
 	useLayoutEffect(() => {
 		const host = hostRef.current
@@ -199,7 +204,12 @@ export function EditableTranscript({ state, edits, onEdit, still, asBlock }: Tra
 			host.replaceChildren()
 			written.current = 0
 		}
-		const animate = mounted.current && !still
+		const animate =
+			mounted.current &&
+			shouldAnimate({ visible: document.visibilityState === 'visible', reducedMotion: still, addedLines: finals.length - written.current })
+		const heard = shownPartial.current
+		// How many of the partial's words are still unclaimed by a final that takes their place.
+		let seen = heard ? wordCount(heard.text) : 0
 		for (let index = written.current; index < finals.length; index++) {
 			const text = shownText(finals[index], edits.get(index))
 			if (!text.trim()) continue // Deleted by the reader.
@@ -212,8 +222,11 @@ export function EditableTranscript({ state, edits, onEdit, still, asBlock }: Tra
 				line.dir = 'auto'
 				line.className = LINE_CLASS
 			}
-			if (mounted.current) appendWords(line, shown, animate)
-			else line.textContent = shown
+			if (mounted.current) {
+				const settles = heard !== null && finals[index].start < heard.stop
+				appendWords(line, shown, animate, settles ? seen : 0)
+				if (settles) seen = Math.max(0, seen - wordCount(shown))
+			} else line.textContent = shown
 			host.append(line)
 		}
 		written.current = finals.length
@@ -230,6 +243,11 @@ export function EditableTranscript({ state, edits, onEdit, still, asBlock }: Tra
 				?.classList.add('word-now')
 		}
 	}, [finals, finals.length, edits, asBlock, hasPartial, still])
+
+	// Declared after the writer above, so the writer still sees what the previous commit showed.
+	useLayoutEffect(() => {
+		shownPartial.current = partial
+	})
 
 	const readBack = useCallback(() => {
 		const host = hostRef.current
@@ -307,8 +325,16 @@ function Words({ text, still }: { text: string; still: boolean }) {
 /** A word, not a mark: "..." or "—" after the last word must not take the glow from it. */
 const HAS_LETTER = /[\p{L}\p{N}]/u
 
-/** A heard line's words as spans, rising in one after another (60ms apart, at most 0.9s for the line). */
-function appendWords(line: HTMLElement, text: string, animate: boolean) {
+function wordCount(text: string) {
+	return text.split(/\s+/).filter(Boolean).length
+}
+
+/**
+ * A heard line's words as spans, rising in one after another (60ms apart, at most 0.9s for the line).
+ * The first `seen` words were already on screen in the partial this line replaces, so they stay put —
+ * matched by position, as in `Words`, since the settled text may be punctuated or corrected.
+ */
+function appendWords(line: HTMLElement, text: string, animate: boolean, seen: number) {
 	let delay = 0
 	for (const part of text.split(/(\s+)/)) {
 		if (!part) continue
@@ -318,7 +344,7 @@ function appendWords(line: HTMLElement, text: string, animate: boolean) {
 		}
 		const word = document.createElement('span')
 		word.textContent = part
-		if (animate) {
+		if (animate && seen-- <= 0) {
 			word.className = 'word-in'
 			word.style.animationDelay = `${Math.min(delay, 900)}ms`
 			delay += 60

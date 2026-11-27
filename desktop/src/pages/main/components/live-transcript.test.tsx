@@ -221,6 +221,45 @@ describe('LiveTranscript', () => {
 		expect(document.body.innerHTML).not.toMatch(animated)
 	})
 
+	/** Lines that arrive after the view opened, and how many of their words are set to rise in. */
+	function risingAfter(added: number, visibility: DocumentVisibilityState) {
+		const spy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(visibility)
+		const finals = Array.from({ length: added + 1 }, (_, i) => ({ start: i * 100, stop: i * 100 + 90, text: `שורה מספר ${i}` }))
+		const { rerender } = render(<LiveTranscript live={view({ finals: finals.slice(0, 1) })} />)
+		rerender(<LiveTranscript live={view({ finals })} />)
+		const rising = document.querySelectorAll('.word-in').length
+		spy.mockRestore()
+		return rising
+	}
+
+	it('rises a freshly heard line in while the window is shown', () => {
+		expect(risingAfter(1, 'visible')).toBeGreaterThan(0)
+	})
+
+	it('queues no word animations while the window is hidden', () => {
+		expect(risingAfter(1, 'hidden')).toBe(0)
+	})
+
+	it('shows a backlog at once instead of replaying it', () => {
+		expect(risingAfter(20, 'visible')).toBe(0)
+	})
+
+	/** The words set to rise in among the finals, once `final` takes the place of the partial. */
+	function risingWhenSettled(final: { start: number; stop: number; text: string }) {
+		const heard = { start: 0, stop: 200, text: 'אחת שתיים שלוש' }
+		const { rerender } = render(<LiveTranscript live={view({ partial: heard })} />)
+		rerender(<LiveTranscript live={view({ finals: [final] })} />)
+		return [...document.querySelectorAll('[data-live-host] .word-in')].map((word) => word.textContent)
+	}
+
+	it('does not rise in again the words the partial already showed', () => {
+		expect(risingWhenSettled({ start: 0, stop: 250, text: 'אחת, שתיים שלוש ארבע' })).toEqual(['ארבע'])
+	})
+
+	it('rises in a final that begins after what the partial covered', () => {
+		expect(risingWhenSettled({ start: 300, stop: 400, text: 'משפט חדש' })).toEqual(['משפט', 'חדש'])
+	})
+
 	it('mentions the lag only past 5 seconds', () => {
 		const { rerender } = render(<LiveTranscript live={view({ lagMs: 5000 })} />)
 		expect(screen.getByRole('status').textContent).not.toContain(m.liveLag({ seconds: '5' }))
