@@ -58,7 +58,6 @@ import app.dibe.android.ui.components.ClockFamily
 import app.dibe.android.ui.components.LocalReducedMotion
 import app.dibe.android.ui.components.formatClock
 import app.dibe.android.ui.theme.DibeTheme
-import app.dibe.android.ui.theme.Light
 import java.time.Instant
 
 /**
@@ -93,8 +92,9 @@ internal fun TranscriptBody(
     }
     val bySegment = remember(matches) { matches.withIndex().groupBy { it.value.segment } }
     val colors = MaterialTheme.colorScheme
-    val matchStyle = SpanStyle(background = colors.tertiary.copy(alpha = 0.32f))
-    val currentStyle = SpanStyle(background = colors.tertiary, color = Light.Foreground)
+    // Search marks are structure, not signal: mint for every match, forest for the current one.
+    val matchStyle = SpanStyle(background = colors.primaryContainer)
+    val currentStyle = SpanStyle(background = colors.primary, color = colors.onPrimary)
     val tapLabel = stringResource(if (player != null) R.string.transcript_play_from_here else R.string.transcript_edit_line)
     val editLabel = stringResource(R.string.transcript_edit_line)
 

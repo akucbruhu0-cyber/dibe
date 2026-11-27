@@ -1,4 +1,10 @@
-@import '@fontsource-variable/inter';
+@import '@fontsource/ibm-plex-sans-hebrew/400.css';
+@import '@fontsource/ibm-plex-sans-hebrew/500.css';
+@import '@fontsource/ibm-plex-sans-hebrew/600.css';
+@import '@fontsource/rubik/500.css';
+@import '@fontsource/rubik/700.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
 @import 'tailwindcss';
 @plugin '@tailwindcss/typography';
 
@@ -41,9 +47,17 @@ html.dictation-indicator-window #root {
 	--shadow-hairline: var(--hairline-shadow);
 	--shadow-float: var(--float-shadow);
 	--ease-snappy: cubic-bezier(0.23, 1, 0.32, 1);
-	--font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif;
-	--font-serif: 'Inter Variable', 'Inter', -apple-system, 'Helvetica Neue', Arial, sans-serif;
-	--radius: 0.75rem;
+	/* Text: IBM Plex Sans Hebrew. Display: Rubik. Timecodes: IBM Plex Mono, so a clock never dances. */
+	--font-sans: 'IBM Plex Sans Hebrew', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+	--font-display: 'Rubik', 'IBM Plex Sans Hebrew', -apple-system, sans-serif;
+	--font-serif: 'IBM Plex Sans Hebrew', -apple-system, 'Helvetica Neue', Arial, sans-serif;
+	--color-live: var(--live);
+	--color-spark: var(--spark);
+	--color-mint: var(--mint);
+	--color-mint-soft: var(--mint-soft);
+	--color-error-surface: var(--error-surface);
+	--ease-enter: cubic-bezier(0.2, 0.8, 0.2, 1);
+	--radius: 12px;
 	--tracking-tighter: calc(var(--tracking-normal) - 0.05em);
 	--tracking-tight: calc(var(--tracking-normal) - 0.025em);
 	--tracking-wide: calc(var(--tracking-normal) + 0.025em);
@@ -71,159 +85,166 @@ html.dictation-indicator-window #root {
 	--color-chart-3: var(--chart-3);
 	--color-chart-2: var(--chart-2);
 	--color-chart-1: var(--chart-1);
-	--radius-sm: calc(var(--radius) - 4px);
-	--radius-md: calc(var(--radius) - 2px);
-	--radius-lg: var(--radius);
-	--radius-xl: calc(var(--radius) + 4px);
-	--radius-2xl: calc(var(--radius) + 8px);
-	--radius-3xl: calc(var(--radius) + 12px);
-	--radius-4xl: calc(var(--radius) + 16px);
-	--font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Courier New', monospace;
+	/* Three radii and no sharp corner: 12 small parts, 22 cards, 36 hero surfaces. Buttons are pills. */
+	--radius-xs: 8px;
+	--radius-sm: 12px;
+	--radius-md: 12px;
+	--radius-lg: 12px;
+	--radius-xl: 22px;
+	--radius-2xl: 22px;
+	--radius-3xl: 36px;
+	--radius-4xl: 36px;
+	--font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/*
+ * Tokens from dibe-brand-book.html. Two families: structure (paper, mint, ink, forest) builds every
+ * screen and never changes; signal (spark, glow, live) marks a state and appears only while that state
+ * exists. A component wearing a signal colour while nothing acts on it lies to the user.
+ * The content card stays white, like the site; the brand's paper green is the shell's soft side.
+ */
 :root {
-	--radius: 0.75rem;
+	--paper: #f5faf6;
+	--mint: #cdebd5;
+	--mint-soft: #e6f5ea;
+	--ink: #0f2418;
+	--forest: #1e6a2e;
+	--muted-ink: #4d6656;
+	--line: #cfe0d4;
+	--spark: #ffb574;
+	--live: #ee4f45;
+	--g1: #ffc37e;
+	--g2: #ff9fc2;
+	--g3: #b8a4ff;
+	--g4: #86d2ff;
+	--g5: #93e6b0;
+	--ease-enter: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+	--radius: 12px;
 	--ease-snappy: cubic-bezier(0.23, 1, 0.32, 1);
 
-	/* Pocket-style glass in pastel green — light (default). Contract: plans/pocket-glass/DESIGN.md */
-	--shell-from: #e9f6ed;
-	--shell-to: #f4f9ec;
-	--shell: linear-gradient(180deg, var(--shell-from), var(--shell-to));
-	--background: #eef7f0;
-	--foreground: #16201a;
+	--shell-from: var(--mint);
+	--shell-to: var(--mint);
+	--shell: var(--mint);
+	--background: var(--paper);
+	--foreground: var(--ink);
 	--card: #ffffff;
-	--card-foreground: #16201a;
+	--card-foreground: var(--ink);
 	--popover: #ffffff;
-	--popover-foreground: #16201a;
-	--primary: #bfe9cb;
-	--primary-foreground: #123d22;
-	--primary-strong: #26794a; /* 5.3:1 on white, ≥4.5:1 on the shell */
-	--secondary: #f0f6f1;
-	--secondary-foreground: #16201a;
-	--muted: #f0f6f1;
-	--muted-foreground: #627067;
-	--accent: #e8f3ea;
-	--accent-foreground: #16201a;
-	--destructive: #b4453c;
-	--destructive-foreground: #fdf6f5;
-	--success: #2e8a55;
-	--success-foreground: #f3faf6;
-	--border: #dce8df;
-	--input: #dce8df;
-	--ring: rgb(46 138 85 / 0.45);
+	--popover-foreground: var(--ink);
+	/* The pastel fill; forest on it is 5.2:1. */
+	--primary: var(--mint);
+	--primary-foreground: var(--forest);
+	/* Forest: links, rings, the main button. 6.9:1 on white. */
+	--primary-strong: var(--forest);
+	--secondary: var(--mint-soft);
+	--secondary-foreground: var(--ink);
+	--muted: var(--mint-soft);
+	--muted-foreground: var(--muted-ink);
+	--accent: var(--mint-soft);
+	--accent-foreground: var(--ink);
+	/* Red is recording. An error is ink on a faint spark, never red. */
+	--destructive: var(--ink);
+	--destructive-foreground: #ffffff;
+	--error-surface: color-mix(in srgb, var(--spark) 22%, var(--card));
+	--success: var(--forest);
+	--success-foreground: #ffffff;
+	--border: var(--line);
+	--input: var(--line);
+	--ring: rgb(30 106 46 / 0.45);
 
-	--glass: rgb(255 255 255 / 0.72);
-	--glass-strong: rgb(255 255 255 / 0.9);
-	--glass-border: rgb(255 255 255 / 0.65);
-	--glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.75);
-	--hairline-shadow: 0 0 0 1px rgb(22 60 36 / 0.07), 0 4px 8px rgb(22 60 36 / 0.05), 0 8px 16px rgb(22 60 36 / 0.05);
-	--float-shadow: 0 0 0 1px rgb(22 60 36 / 0.06), 0 12px 32px rgb(22 60 36 / 0.12);
-	--hover-fill: rgb(18 61 34 / 0.045);
-	--scrim: rgb(170 190 176 / 0.45);
-	--pill-dark: #1c2721;
+	/* Frosted glass: 55% cover over a 10px backdrop blur, for what floats over live content. */
+	--glass: rgb(255 255 255 / 0.55);
+	--glass-strong: rgb(255 255 255 / 0.82);
+	--glass-border: rgb(255 255 255 / 0.7);
+	--glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.6);
+	/* Depth comes from pastel steps, not shadow: a line, and at most a whisper of lift. */
+	--hairline-shadow: 0 0 0 1px var(--line);
+	--float-shadow: 0 0 0 1px rgb(15 36 24 / 0.06), 0 10px 28px rgb(15 36 24 / 0.07);
+	--hover-fill: rgb(30 106 46 / 0.06);
+	--scrim: rgb(15 36 24 / 0.28);
+	/* The main button: forest, filled. */
+	--pill-dark: var(--forest);
 	--pill-dark-foreground: #ffffff;
-	/* Pocket's own glow stops: blue, violet, magenta, coral, amber, twice so the slide loops seamlessly */
-	--glow: linear-gradient(91deg, #528cf3 4%, #8676e5 14.5%, #c45abe 24%, #eb4b57 33%, #e49655 44%, #528cf3 54%, #8676e5 64.5%, #c45abe 74%, #eb4b57 83%, #e49655 94%, #528cf3);
-	/* Pocket's .30 sits under a white dock; under a dark pill the glow must reach past the edge */
-	--glow-opacity: 0.55;
-	--shimmer-text: linear-gradient(90deg, #2e8a55, #5db57e, #8cc66a, #3fa58f, #2e8a55);
+	--glow-opacity: 0.75;
 
-	/* Glow hues — the only chroma in the system (kept under the old aurora names) */
-	--aurora-1: #9fe3b5;
-	--aurora-2: #c3f1d2;
-	--aurora-3: #dcf6ae;
-	--aurora-4: #a6e7d8;
+	--aurora-1: var(--mint);
+	--aurora-2: var(--spark);
 
-	/* Charts need separable hues, so they stay apart from the pastel glow */
-	--chart-1: #2e8a55;
+	--chart-1: #1e6a2e;
 	--chart-2: #3fa58f;
 	--chart-3: #8cc66a;
 	--chart-4: #d9a24e;
 	--chart-5: #7a8a80;
 
-	--sidebar: #e3f0e5;
-	--sidebar-foreground: #16201a;
-	--sidebar-primary: #2e8a55;
+	--sidebar: var(--mint);
+	--sidebar-foreground: var(--ink);
+	--sidebar-primary: var(--forest);
 	--sidebar-primary-foreground: #ffffff;
-	--sidebar-accent: var(--hover-fill);
-	--sidebar-accent-foreground: #16201a;
-	--sidebar-border: #d3e3d6;
-	--sidebar-ring: rgb(46 138 85 / 0.35);
+	--sidebar-accent: rgb(15 36 24 / 0.06);
+	--sidebar-accent-foreground: var(--ink);
+	--sidebar-border: #b9dcc3;
+	--sidebar-ring: rgb(30 106 46 / 0.35);
 
-	--shadow-2xs: 0 1px 1px rgb(22 60 36 / 0.04);
-	--shadow-xs: 0 1px 2px rgb(22 60 36 / 0.05);
-	--shadow-sm: 0 2px 8px rgb(22 60 36 / 0.05);
-	--shadow: 0 6px 18px rgb(22 60 36 / 0.06);
-	--shadow-md: 0 10px 26px rgb(22 60 36 / 0.07);
-	--shadow-lg: 0 16px 36px rgb(22 60 36 / 0.09);
-	--shadow-xl: 0 24px 56px rgb(22 60 36 / 0.11);
-	--shadow-2xl: 0 32px 72px rgb(22 60 36 / 0.13);
+	--shadow-2xs: none;
+	--shadow-xs: 0 1px 2px rgb(15 36 24 / 0.04);
+	--shadow-sm: 0 2px 6px rgb(15 36 24 / 0.04);
+	--shadow: 0 4px 14px rgb(15 36 24 / 0.05);
+	--shadow-md: 0 8px 20px rgb(15 36 24 / 0.05);
+	--shadow-lg: 0 12px 28px rgb(15 36 24 / 0.06);
+	--shadow-xl: 0 18px 40px rgb(15 36 24 / 0.07);
+	--shadow-2xl: 0 24px 56px rgb(15 36 24 / 0.08);
 
-	--tracking-normal: -0.01em;
+	--tracking-normal: 0em;
 }
 
+/* Dark: paper #0C1710, pastel #1D3A27, forest brightens to #8FD9A2. Glow and live keep their hues. */
 .dark {
-	--shell-from: #0e1711;
-	--shell-to: #121a10;
-	--background: #0f1712;
-	--foreground: #e6f0e8;
-	--card: #18221b;
-	--card-foreground: #e6f0e8;
-	--popover: #1c271f;
-	--popover-foreground: #e6f0e8;
-	--primary: #a9ddb8;
-	--primary-foreground: #0e2a18;
-	--primary-strong: #8fd3a6;
-	--secondary: #1b261e;
-	--secondary-foreground: #e6f0e8;
-	--muted: #1b261e;
-	--muted-foreground: #93a397;
-	--accent: #223026;
-	--accent-foreground: #e6f0e8;
-	--destructive: #c4655c;
-	--destructive-foreground: #1a0f0e;
-	--success: #8fd3a6;
-	--success-foreground: #0d1512;
-	--border: #26332a;
-	--input: #26332a;
-	--ring: rgb(143 211 166 / 0.45);
+	--paper: #0c1710;
+	--mint: #1d3a27;
+	--mint-soft: #13261a;
+	--ink: #e6f3e9;
+	--forest: #8fd9a2;
+	--muted-ink: #9bb5a3;
+	--line: #24402d;
+	--live: #ff6a5f;
 
-	--glass: rgb(26 38 30 / 0.7);
-	--glass-strong: rgb(24 34 27 / 0.9);
-	--glass-border: rgb(255 255 255 / 0.08);
-	--glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.06);
-	--hairline-shadow: 0 0 0 1px rgb(255 255 255 / 0.06), 0 4px 8px rgb(0 0 0 / 0.28), 0 8px 16px rgb(0 0 0 / 0.28);
-	--float-shadow: 0 0 0 1px rgb(255 255 255 / 0.06), 0 14px 36px rgb(0 0 0 / 0.5);
-	--hover-fill: rgb(230 240 232 / 0.06);
+	--card: #11211a;
+	--popover: #11211a;
+	--primary-foreground: #e6f3e9;
+	--destructive-foreground: #0c1710;
+	--error-surface: color-mix(in srgb, var(--spark) 16%, var(--card));
+	--success-foreground: #0c1710;
+	--ring: rgb(143 217 162 / 0.45);
+
+	--glass: rgb(17 33 26 / 0.55);
+	--glass-strong: rgb(17 33 26 / 0.85);
+	--glass-border: rgb(255 255 255 / 0.07);
+	--glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.05);
+	--float-shadow: 0 0 0 1px rgb(255 255 255 / 0.05), 0 14px 36px rgb(0 0 0 / 0.45);
+	--hover-fill: rgb(230 243 233 / 0.06);
 	--scrim: rgb(0 0 0 / 0.5);
-	--pill-dark: #e6f0e8;
-	--pill-dark-foreground: #0e1711;
-	--glow-opacity: 0.45;
-	--shimmer-text: linear-gradient(90deg, #8fd3a6, #b5e8c4, #d6f3a0, #8ee0cf, #8fd3a6);
+	--pill-dark-foreground: #0c1710;
+	--glow-opacity: 0.6;
 
-	--chart-1: #8fd3a6;
+	--chart-1: #8fd9a2;
 	--chart-2: #6fcbb6;
 	--chart-3: #b7de8c;
 	--chart-4: #e3b86e;
-	--chart-5: #93a397;
+	--chart-5: #9bb5a3;
 
-	--sidebar: #121b15;
-	--sidebar-foreground: #e6f0e8;
-	--sidebar-primary: #8fd3a6;
-	--sidebar-primary-foreground: #0e2a18;
-	--sidebar-accent: var(--hover-fill);
-	--sidebar-accent-foreground: #e6f0e8;
-	--sidebar-border: #26332a;
-	--sidebar-ring: rgb(143 211 166 / 0.4);
+	--sidebar-primary-foreground: #0c1710;
+	--sidebar-accent: rgb(230 243 233 / 0.07);
+	--sidebar-border: #24402d;
+	--sidebar-ring: rgb(143 217 162 / 0.4);
 
-	--shadow-2xs: 0 1px 1px rgb(0 0 0 / 0.3);
-	--shadow-xs: 0 1px 2px rgb(0 0 0 / 0.35);
-	--shadow-sm: 0 2px 10px rgb(0 0 0 / 0.4);
-	--shadow: 0 8px 22px rgb(0 0 0 / 0.45);
-	--shadow-md: 0 14px 32px rgb(0 0 0 / 0.5);
-	--shadow-lg: 0 22px 46px rgb(0 0 0 / 0.55);
-	--shadow-xl: 0 30px 64px rgb(0 0 0 / 0.6);
-	--shadow-2xl: 0 40px 80px rgb(0 0 0 / 0.65);
+	--shadow-xs: 0 1px 2px rgb(0 0 0 / 0.3);
+	--shadow-sm: 0 2px 8px rgb(0 0 0 / 0.35);
+	--shadow: 0 6px 18px rgb(0 0 0 / 0.4);
+	--shadow-md: 0 10px 26px rgb(0 0 0 / 0.45);
+	--shadow-lg: 0 16px 36px rgb(0 0 0 / 0.5);
+	--shadow-xl: 0 24px 52px rgb(0 0 0 / 0.55);
+	--shadow-2xl: 0 32px 68px rgb(0 0 0 / 0.6);
 }
 
 @layer base {
@@ -242,19 +263,18 @@ html.dictation-indicator-window #root {
 	body {
 		@apply bg-background text-foreground;
 		font-size: 14px;
-		line-height: 1.55;
-		letter-spacing: -0.01em;
+		line-height: 1.6;
 		font-feature-settings:
 			'rlig' 1,
-			'calt' 1,
-			'cv05' 1;
+			'calt' 1;
 		overflow-x: hidden;
 	}
 
 	h1,
 	h2,
 	h3 {
-		letter-spacing: -0.03em;
+		font-family: var(--font-display);
+		letter-spacing: -0.01em;
 	}
 
 	html,
@@ -273,11 +293,7 @@ html.dictation-indicator-window #root {
 	}
 
 	::selection {
-		background: rgb(46 138 85 / 0.18);
-	}
-
-	.dark ::selection {
-		background: rgb(143 211 166 / 0.24);
+		background: color-mix(in srgb, var(--forest) 18%, transparent);
 	}
 
 	::-webkit-scrollbar {
@@ -358,66 +374,68 @@ html.dictation-indicator-window #root {
 }
 
 @layer components {
-	/* Eyebrow label — 11px, uppercase, +0.08em */
+	/* Eyebrow label: 11px, +0.08em. Plex Sans, not mono: Plex Mono has no Hebrew. */
 	.eyebrow {
 		@apply text-[11px] font-medium uppercase leading-none tracking-[0.08em] text-muted-foreground;
 	}
 
 	/*
-	 * Aurora — drag feedback surface, now in the glow hues. Soft multi-hue gradient plus a grain
-	 * overlay. Always behind a card or as a thin fill, never behind body text.
+	 * Pastel mesh: two soft lights, mint in one corner and a faint spark in the other, with grain.
+	 * Never a full rainbow, the rainbow belongs to the glow. Drag feedback and hero surfaces only.
 	 */
 	.aurora {
 		position: relative;
 		isolation: isolate;
-		background-color: var(--muted);
+		background-color: var(--mint-soft);
 		background-image:
-			radial-gradient(58% 72% at 14% 16%, color-mix(in srgb, var(--aurora-1) 75%, transparent) 0%, transparent 68%),
-			radial-gradient(54% 68% at 84% 10%, color-mix(in srgb, var(--aurora-3) 70%, transparent) 0%, transparent 70%),
-			radial-gradient(58% 66% at 80% 88%, color-mix(in srgb, var(--aurora-4) 70%, transparent) 0%, transparent 70%),
-			radial-gradient(62% 70% at 18% 92%, color-mix(in srgb, var(--aurora-2) 75%, transparent) 0%, transparent 70%);
+			radial-gradient(90% 80% at 80% 10%, var(--mint) 0%, transparent 70%),
+			radial-gradient(70% 70% at 10% 90%, color-mix(in srgb, var(--spark) 34%, transparent) 0%, transparent 70%);
 		background-repeat: no-repeat;
 	}
 
-	.aurora::after {
+	.aurora::after,
+	.grain::after {
 		content: '';
 		position: absolute;
 		inset: 0;
 		pointer-events: none;
 		border-radius: inherit;
-		opacity: 0.28;
+		opacity: 0.09;
+		mix-blend-mode: multiply;
+		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+	}
+
+	.grain {
+		position: relative;
+		isolation: isolate;
+	}
+
+	.dark .aurora::after,
+	.dark .grain::after {
 		mix-blend-mode: overlay;
-		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+		opacity: 0.12;
 	}
 
-	.dark .aurora {
-		filter: brightness(0.45) saturate(0.9);
-	}
-
-	/* Thin fill for progress bars: the deeper greens, so a pastel bar never vanishes on its track */
-	.aurora-bar {
-		background-image: var(--shimmer-text);
-	}
-
-	/* Radix <Progress> whose indicator is filled with the same gradient */
+	/* Progress fills are structure, not signal: forest, never the glow (the glow is never a fill). */
+	.aurora-bar,
 	.progress-aurora > * {
-		background-color: transparent;
-		background-image: var(--shimmer-text);
+		background-color: var(--forest);
+		background-image: none;
 	}
 
-	/* The window behind everything: the only full-bleed colour. */
+	/* The window behind everything: the only full-bleed colour, mint with its grain. */
 	.app-shell-bg {
 		background: var(--shell);
 	}
 
-	/* Floating surfaces (popovers, menus, toasts, docks). Never under long body text. */
+	/* Frosted glass for what floats over live content (menus, dialogs, the floating bars). */
 	.glass,
 	.glass-strong {
 		background-color: var(--glass);
 		border-color: var(--glass-border);
 		box-shadow: var(--glass-highlight), var(--float-shadow);
-		-webkit-backdrop-filter: blur(20px) saturate(1.6);
-		backdrop-filter: blur(20px) saturate(1.6);
+		-webkit-backdrop-filter: blur(12px) saturate(1.4);
+		backdrop-filter: blur(12px) saturate(1.4);
 	}
 
 	.glass-strong {
@@ -425,30 +443,77 @@ html.dictation-indicator-window #root {
 	}
 
 	/*
-	 * Glow: put it on a wrapper with no background around the one live control. A blurred copy of
-	 * the glow gradient slides behind it. One per screen.
+	 * The AI glow: the one sign that the machine is working on this element right now. A ring of
+	 * five colours blurred 16px, 3px proud of the element, turning slowly (11s) and breathing (4.2s).
+	 * Give the element `.glow` for as long as it exists and `data-glow="on"` while the work runs: when
+	 * the work ends the ring fades out over 900ms and the element is quiet again. It paints its own
+	 * card fill so the ring shows only around it. One glow per screen.
 	 */
 	.glow {
 		position: relative;
 		isolation: isolate;
+		--glow-on: 0;
+		transition: --glow-on 900ms var(--ease-enter);
+	}
+
+	.glow[data-glow='on'] {
+		--glow-on: 1;
+		transition-duration: 320ms;
+	}
+
+	.glow::before,
+	.glow::after {
+		content: '';
+		position: absolute;
+		border-radius: inherit;
+		z-index: -1;
+		pointer-events: none;
 	}
 
 	.glow::before {
+		inset: -3px;
+		background: conic-gradient(from var(--glow-angle), var(--g1), var(--g2), var(--g3), var(--g4), var(--g5), var(--g1));
+		filter: blur(16px);
+		opacity: calc(var(--glow-breath) * var(--glow-on) * var(--glow-opacity) / 0.75);
+		animation:
+			glow-drift 11s linear infinite,
+			glow-breath 4.2s ease-in-out infinite;
+		animation-play-state: paused;
+	}
+
+	.glow[data-glow='on']::before {
+		animation-play-state: running;
+	}
+
+	.glow::after {
+		inset: 0;
+		background: var(--glow-fill, var(--card));
+	}
+
+	/* The spark: the only AI icon, always in spark. */
+	.spark {
+		color: var(--spark);
+	}
+
+	/* Live: the recording dot, a ring widening 2.6x and fading every 1.4s. */
+	.live-dot {
+		position: relative;
+		flex: none;
+		border-radius: 999px;
+		background: var(--live);
+	}
+
+	.live-dot[data-pulse]::after {
 		content: '';
 		position: absolute;
-		inset: -2px 4px -9px;
-		z-index: -1;
-		pointer-events: none;
-		border-radius: 30px;
-		background-image: var(--glow);
-		background-size: 200% 100%;
-		filter: blur(11px);
-		opacity: var(--glow-opacity);
-		animation: glow-slide 5s linear infinite;
+		inset: 0;
+		border-radius: inherit;
+		border: 2px solid var(--live);
+		animation: live-ring 1.4s ease-out infinite;
 	}
 
 	.stagger-in {
-		animation: fade-up 240ms ease-out both;
+		animation: fade-up 320ms var(--ease-enter) both;
 	}
 }
 
@@ -537,17 +602,19 @@ html.dictation-indicator-window #root {
 		animation: enter-dialog 0.2s ease-out forwards;
 	}
 
-	/* Live transcript: a final settles from the partial's grey; the recording dot breathes. The
-	   component leaves both classes off under Reduce Motion. */
-	.live-settle {
-		animation: live-settle 150ms ease-out;
+	/* Live words come in one at a time, rising 4px; the newest wears the glow until the next arrives. */
+	.word-in {
+		animation: word-in 320ms var(--ease-enter) both;
 	}
 
-	.live-pulse {
-		animation: live-pulse 1.5s ease-in-out infinite;
+	.word-now {
+		background-image: linear-gradient(90deg, var(--g3), var(--g2), var(--g1));
+		-webkit-background-clip: text;
+		background-clip: text;
+		color: transparent;
 	}
 
-	/* Dark CTA pill (light pill in dark mode). One per screen, for the main action. */
+	/* The main button: forest, filled. Red only once it records. */
 	.pill-dark {
 		border-radius: 999px;
 		background-color: var(--pill-dark);
@@ -558,53 +625,81 @@ html.dictation-indicator-window #root {
 		background-color: color-mix(in srgb, var(--pill-dark) 88%, var(--card));
 	}
 
-	/*
-	 * AI text while it is being written: painted with the green gradient, sliding. Each text block
-	 * clips its own copy so markdown children (strong, a, code) stay inside the paint. Charts and
-	 * other non-text children are left alone. Goes on the container of rendered markdown.
-	 */
-	.shimmer-text > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, table) {
-		background-image: var(--shimmer-text);
-		background-size: 200% auto;
-		-webkit-background-clip: text;
-		background-clip: text;
-		color: transparent;
-		animation: shimmer-slide 2.4s linear infinite;
-	}
-
-	.shimmer-text > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, table) :is(li, p, strong, em, b, i, a, code, span, td, th) {
-		color: transparent;
+	/* Text justified on both sides, the last line held to the start edge. */
+	.text-justify-brand {
+		text-align: justify;
+		text-align-last: start;
+		text-justify: inter-word;
 	}
 }
 
-@keyframes glow-slide {
+@property --glow-angle {
+	syntax: '<angle>';
+	inherits: false;
+	initial-value: 0deg;
+}
+
+@property --glow-breath {
+	syntax: '<number>';
+	inherits: false;
+	initial-value: 0.55;
+}
+
+@property --glow-on {
+	syntax: '<number>';
+	inherits: true;
+	initial-value: 0;
+}
+
+@keyframes glow-drift {
 	to {
-		background-position: -200% 0;
+		--glow-angle: 360deg;
 	}
 }
 
-@keyframes shimmer-slide {
-	to {
-		background-position: -200% 0;
+@keyframes glow-breath {
+	0%,
+	100% {
+		--glow-breath: 0.55;
+		transform: scale(1);
 	}
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.glow::before,
-	.shimmer-text > * {
-		animation: none !important;
-	}
-}
-
-@keyframes live-settle {
-	from {
-		color: var(--muted-foreground);
-	}
-}
-
-@keyframes live-pulse {
 	50% {
-		opacity: 0.35;
+		--glow-breath: 0.9;
+		transform: scale(1.02);
+	}
+}
+
+@keyframes live-ring {
+	from {
+		transform: scale(1);
+		opacity: 0.9;
+	}
+	to {
+		transform: scale(2.6);
+		opacity: 0;
+	}
+}
+
+@keyframes word-in {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+}
+
+/* Reduced motion: the state is still marked, only without movement. The glow holds still at 0.7, the
+   live dot stays red without its ring, the clock keeps running, words appear without rising. */
+@media (prefers-reduced-motion: reduce) {
+	.glow::before {
+		animation: none !important;
+		--glow-breath: 0.7;
+	}
+	.live-dot::after {
+		display: none;
+	}
+	.word-in,
+	.stagger-in {
+		animation: none !important;
 	}
 }
 

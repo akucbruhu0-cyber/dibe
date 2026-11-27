@@ -6,7 +6,8 @@ import { cn } from '~/lib/style'
 import { visualDirection, type Visual } from '~/lib/visuals'
 
 /** Distinct in light and dark; a row's own `#hex` wins. Same order as the Android app. */
-const PALETTE = ['#007AFF', '#FF3B30', '#34C759', '#FF9500', '#AF52DE', '#5AC8FA', '#FF2D55', '#FFCC00']
+// Brand-derived, and no red: red is recording.
+const PALETTE = ['#1E6A2E', '#3E8ED0', '#E8963F', '#8B74E0', '#2FA58F', '#D9669B', '#7DBB5A', '#4D6656']
 const colorOf = (index: number, own?: string | null) => own ?? PALETTE[index % PALETTE.length]
 const numbers = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
 const EASE = [0.4, 0, 0.2, 1] as const

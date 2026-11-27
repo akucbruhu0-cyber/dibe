@@ -1,7 +1,11 @@
 package app.dibe.android.ui.components
 
 import android.os.Build
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -26,6 +30,15 @@ import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
@@ -55,7 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.dibe.android.ui.theme.LocalDibeColors
 
-/** The mint to lime-cream shell: the one full-bleed colour, behind every screen. */
+/** The paper behind every screen: the one full-bleed colour. */
 @Composable
 fun ShellBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     val colors = LocalDibeColors.current
@@ -66,7 +79,8 @@ fun ShellBackground(modifier: Modifier = Modifier, content: @Composable BoxScope
 @Composable
 fun Modifier.softShadow(shape: Shape, elevation: Dp = 6.dp): Modifier {
     val tint = LocalDibeColors.current.shadow
-    return shadow(elevation, shape, clip = false, ambientColor = tint.copy(alpha = 0.5f), spotColor = tint.copy(alpha = 0.35f))
+    // No hard shadows: depth comes from pastel steps, so the lift stays a whisper.
+    return shadow(elevation, shape, clip = false, ambientColor = tint.copy(alpha = 0.18f), spotColor = tint.copy(alpha = 0.12f))
 }
 
 /** The 1px ring that goes with [softShadow]. */
@@ -92,29 +106,37 @@ private fun loopingPhase(millis: Int, label: String): State<Float>? =
     if (LocalReducedMotion.current) null
     else rememberInfiniteTransition(label = label).animateFloat(0f, 1f, infiniteRepeatable(tween(millis, easing = LinearEasing)), label = label)
 
-/** A horizontal gradient two widths long, slid by [phase] widths: seamless because [colors] repeat. */
-private fun sliding(colors: List<Color>, width: Float, phase: Float): Brush {
-    val start = -phase * width
-    return Brush.linearGradient(colors, Offset(start, 0f), Offset(start + 2 * width, 0f), TileMode.Repeated)
-}
-
 /**
- * Pocket's glow: a blurred copy of the element's shape, filled with a slowly sliding green
- * gradient, behind [content]. Blur needs API 31; below it a soft radial gradient stands in.
- * Static under reduced motion. Reserved for the one live thing on a screen.
+ * The AI glow: the one sign that the machine is working on [content] right now. A ring of the five
+ * glow colours, blurred 16dp and 3dp proud of [shape], turning slowly (11s) and breathing (4.2s:
+ * 0.55 to 0.9, scale to 1.02). Keep it composed for as long as the element lives and flip [active]:
+ * it comes up in 320ms and, when the work ends, fades out over 900ms and the element is quiet again.
+ * [fill] paints the element's own surface under the content, for text blocks that have none.
+ * Blur needs API 31; below it a soft radial gradient stands in. Still under reduced motion. One per screen.
  */
 @Composable
 fun GlowBehind(
     modifier: Modifier = Modifier,
     shape: Shape = CircleShape,
     active: Boolean = true,
-    spread: Dp = 14.dp,
+    fill: Color? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = LocalDibeColors.current
-    val phase = if (active) loopingPhase(5000, "glow") else null
+    val on by animateFloatAsState(
+        if (active) 1f else 0f,
+        tween(if (active) 320 else 900, easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)),
+        label = "glowOn",
+    )
+    val spread = 22.dp
+    val outset = 3.dp
     Box(modifier) {
-        if (active) {
+        if (on > 0f) {
+            val reduced = LocalReducedMotion.current
+            val drift = loopingPhase(11_000, "glowDrift")
+            val breath = if (reduced) null else rememberInfiniteTransition(label = "glowBreath").animateFloat(
+                0f, 1f, infiniteRepeatable(tween(2100, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glowBreath",
+            )
             Box(
                 Modifier
                     .matchParentSize()
@@ -124,18 +146,30 @@ fun GlowBehind(
                         val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth + 2 * pad, constraints.maxHeight + 2 * pad))
                         layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-pad, -pad) }
                     }
-                    .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(spread * 0.8f, BlurredEdgeTreatment.Unbounded) else Modifier)
-                    .graphicsLayer { alpha = colors.glowAlpha }
+                    .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(16.dp, BlurredEdgeTreatment.Unbounded) else Modifier)
+                    .graphicsLayer {
+                        val b = breath?.value ?: 0.5f
+                        alpha = on * colors.glowAlpha / 0.75f * (if (reduced) 0.7f else 0.55f + 0.35f * b)
+                        scaleX = 1f + 0.02f * b
+                        scaleY = 1f + 0.02f * b
+                    }
                     .drawBehind {
-                        val pad = spread.toPx()
+                        val pad = (spread - outset).toPx()
                         val inner = Size(size.width - 2 * pad, size.height - 2 * pad)
+                        val middle = Offset(inner.width / 2, inner.height / 2)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val outline = shape.createOutline(inner, layoutDirection, this)
-                            translate(pad, pad) { drawOutline(outline, sliding(colors.glow, inner.width, phase?.value ?: 0f)) }
+                            val path = Path().apply { addOutline(shape.createOutline(inner, layoutDirection, this@drawBehind)) }
+                            translate(pad, pad) {
+                                clipPath(path) {
+                                    rotate(360f * (drift?.value ?: 0f), middle) {
+                                        drawCircle(Brush.sweepGradient(colors.glow, middle), radius = inner.maxDimension, center = middle)
+                                    }
+                                }
+                            }
                         } else {
                             drawRect(
                                 Brush.radialGradient(
-                                    listOf(colors.glow[0], colors.glow[2].copy(alpha = 0.6f), Color.Transparent),
+                                    listOf(colors.glow[2], colors.glow[1].copy(alpha = 0.6f), Color.Transparent),
                                     center = center,
                                     radius = size.maxDimension / 2,
                                 ),
@@ -144,21 +178,25 @@ fun GlowBehind(
                     },
             )
         }
+        if (fill != null) Box(Modifier.matchParentSize().background(fill, shape))
         content()
     }
 }
 
-/** Paints the content (text) with the sliding shimmer gradient while [active]: AI as it writes. */
-@Composable
-fun Modifier.shimmer(active: Boolean = true): Modifier {
-    if (!active) return this
-    val colors = LocalDibeColors.current.shimmer
-    val phase = loopingPhase(2400, "shimmer")
-    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
-            drawContent()
-            drawRect(sliding(colors, size.width.coerceAtLeast(1f), phase?.value ?: 0f), blendMode = BlendMode.SrcIn)
-        }
+/**
+ * The newest live word, painted with the glow (violet, pink, amber) until the next word arrives,
+ * fading in as it lands. Everything before it stays ink.
+ */
+fun liveWordText(text: String, brush: Brush, alpha: Float): AnnotatedString {
+    val trimmed = text.trimEnd()
+    // The newest word, not a mark: "..." after it must not take the glow from it.
+    val tokens = Regex("\\S+").findAll(trimmed).toList()
+    val word = tokens.lastOrNull { token -> token.value.any { it.isLetterOrDigit() } } ?: return AnnotatedString(trimmed)
+    val start = word.range.first
+    return buildAnnotatedString {
+        append(trimmed.substring(0, start))
+        withStyle(SpanStyle(brush = brush, alpha = alpha)) { append(trimmed.substring(start)) }
+    }
 }
 
 /**
@@ -215,10 +253,21 @@ fun dibeSwitchColors(): SwitchColors = MaterialTheme.colorScheme.let {
     SwitchDefaults.colors(checkedTrackColor = track, checkedBorderColor = track)
 }
 
-/** Primary CTA: the dark pill (light in dark mode). */
+/** The main button: forest, filled. */
 @Composable
 fun pillButtonColors(): ButtonColors = LocalDibeColors.current.let {
     ButtonDefaults.buttonColors(containerColor = it.pillDark, contentColor = it.onPillDark)
+}
+
+/** The record button once pressed: red, because it is the recording. Nothing else is red. */
+@Composable
+fun liveButtonColors(): ButtonColors = LocalDibeColors.current.let {
+    ButtonDefaults.buttonColors(containerColor = it.live, contentColor = Color.White)
+}
+
+@Composable
+fun liveIconButtonColors(): IconButtonColors = LocalDibeColors.current.let {
+    IconButtonDefaults.filledIconButtonColors(containerColor = it.live, contentColor = Color.White)
 }
 
 @Composable

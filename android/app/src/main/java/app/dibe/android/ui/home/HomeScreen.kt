@@ -77,6 +77,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,7 +107,6 @@ import app.dibe.android.models.Tier
 import app.dibe.android.service.AudioSource
 import app.dibe.android.ui.components.EaseOutStrong
 import app.dibe.android.ui.components.Eyebrow
-import app.dibe.android.ui.components.GlowBehind
 import app.dibe.android.ui.components.LocalReducedMotion
 import app.dibe.android.ui.components.PillSegmented
 import app.dibe.android.ui.components.ProblemCard
@@ -327,8 +328,8 @@ private fun AudioSource.label() = when (this) {
 }
 
 /**
- * The hero: a pastel-green key on a sliding glow. Presses in, and while a recording runs, a ring
- * breathes out of it.
+ * The hero record key. Quiet until pressed: forest, filled, no glow (nothing is working yet). While a
+ * recording runs it is red, the recording itself, and the live ring widens out of it every 1.4s.
  */
 @Composable
 private fun RecordButton(active: Boolean, enabled: Boolean, onClick: () -> Unit) {
@@ -337,12 +338,13 @@ private fun RecordButton(active: Boolean, enabled: Boolean, onClick: () -> Unit)
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(140, easing = EaseOutStrong), label = "recordPress")
     val ring = if (active && !LocalReducedMotion.current) {
-        rememberInfiniteTransition(label = "ring").animateFloat(0f, 1f, infiniteRepeatable(tween(1600, easing = LinearOutSlowInEasing)), label = "ringProgress")
+        rememberInfiniteTransition(label = "ring").animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearOutSlowInEasing)), label = "ringProgress")
     } else {
         null
     }
-    val strong = MaterialTheme.colorScheme.primary
-    val fill = MaterialTheme.colorScheme.primaryContainer
+    val live = LocalDibeColors.current.live
+    val fill = if (active) live else LocalDibeColors.current.pillDark
+    val onFill = if (active) Color.White else LocalDibeColors.current.onPillDark
     val label = stringResource(if (active) R.string.home_record_open else R.string.home_record_start)
 
     Box(
@@ -350,11 +352,11 @@ private fun RecordButton(active: Boolean, enabled: Boolean, onClick: () -> Unit)
             .size(168.dp)
             .drawBehind {
                 val radius = size.minDimension / 2
-                ring?.let { drawCircle(strong.copy(alpha = 0.22f * (1 - it.value)), radius * (0.67f + 0.33f * it.value)) }
+                ring?.let { drawCircle(live.copy(alpha = 0.9f * (1 - it.value)), radius * (0.67f + 0.33f * it.value), style = Stroke(2.dp.toPx())) }
             },
         contentAlignment = Alignment.Center,
     ) {
-        GlowBehind(active = enabled, spread = 22.dp) {
+        Box {
             Box(
                 Modifier
                     .size(112.dp)
@@ -362,13 +364,11 @@ private fun RecordButton(active: Boolean, enabled: Boolean, onClick: () -> Unit)
                         scaleX = scale
                         scaleY = scale
                     }
-                    .softShadow(CircleShape, if (enabled) 10.dp else 0.dp)
                     .clip(CircleShape)
-                    .background(if (enabled) fill else fill.copy(alpha = 0.45f))
-                    .border(1.dp, LocalDibeColors.current.glassBorder, CircleShape)
+                    .background(if (enabled) fill else fill.copy(alpha = 0.4f))
                     .clickable(
                         interactionSource = interaction,
-                        indication = ripple(color = MaterialTheme.colorScheme.onPrimaryContainer),
+                        indication = ripple(color = onFill),
                         enabled = enabled,
                         onClickLabel = label,
                         role = Role.Button,
@@ -382,7 +382,7 @@ private fun RecordButton(active: Boolean, enabled: Boolean, onClick: () -> Unit)
                     if (active) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
                     label,
                     Modifier.size(44.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = if (enabled) 1f else 0.5f),
+                    tint = onFill.copy(alpha = if (enabled) 1f else 0.6f),
                 )
             }
         }

@@ -34,7 +34,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -86,8 +85,8 @@ import app.dibe.android.data.TranscriptRecord
 import app.dibe.android.ui.components.GlowBehind
 import app.dibe.android.ui.components.pillButtonColors
 import app.dibe.android.ui.components.pillIconButtonColors
-import app.dibe.android.ui.components.shimmer
-import app.dibe.android.ui.components.softShadow
+import app.dibe.android.ui.components.SparkIcon
+import app.dibe.android.ui.components.glass
 import app.dibe.android.ui.library.SectionLabel
 import app.dibe.android.ui.settings.presetLabel
 import app.dibe.android.ui.theme.DibeTheme
@@ -128,24 +127,43 @@ internal fun SummaryPane(
         ) {
             if (!state.aiReady) SetupCard(onSetUpAi)
 
-            when {
-                state.summarizing -> Row(
-                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text(stringResource(R.string.summary_loading), Modifier.weight(1f).shimmer(), style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = actions::cancelSummary) { Text(stringResource(R.string.lib_cancel)) }
-                }
-                state.summaryError != null -> ErrorLine(stringResource(state.summaryError)) { actions.summarize(preset) }
-            }
+            state.summaryError?.let { error -> ErrorLine(stringResource(error)) { actions.summarize(preset) } }
 
             val summary = record.summary
+            // One card for the summary while the model writes it: it glows, then fades (900ms) into the quiet result.
+            if (state.summarizing || summary != null) {
+                GlowBehind(
+                    Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    active = state.summarizing || state.visualizing,
+                    fill = MaterialTheme.colorScheme.surface,
+                ) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (state.summarizing) {
+                            Row(
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                SparkIcon(Modifier.size(18.dp))
+                                Text(
+                                    stringResource(R.string.summary_loading),
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TextButton(onClick = actions::cancelSummary) { Text(stringResource(R.string.lib_cancel)) }
+                            }
+                        }
+                        if (summary != null) {
+                            SectionLabel(stringResource(R.string.summary_title))
+                            SelectionContainer { MarkdownText(summary) }
+                        }
+                        if (state.visualizing) VisualSkeleton()
+                    }
+                }
+            }
             if (summary != null) {
-                SectionLabel(stringResource(R.string.summary_title))
-                SelectionContainer { MarkdownText(summary) }
-                if (state.visualizing) VisualSkeleton()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { onCopy(summary) }) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = stringResource(R.string.lib_copy))
@@ -177,13 +195,16 @@ internal fun SummaryPane(
                 }
                 state.asking?.let { question ->
                     QuestionBubble(question, onRemove = null)
-                    Row(
-                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text(stringResource(R.string.summary_thinking), Modifier.shimmer(), style = MaterialTheme.typography.bodyMedium)
+                    // The answer being written is the one thing glowing on the screen.
+                    GlowBehind(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, active = !state.summarizing, fill = MaterialTheme.colorScheme.surface) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            SparkIcon(Modifier.size(16.dp))
+                            Text(stringResource(R.string.summary_thinking), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 state.askError?.let { error ->
@@ -199,7 +220,7 @@ internal fun SummaryPane(
 private fun SetupCard(onSetUpAi: () -> Unit) {
     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            SparkIcon(Modifier.size(24.dp))
             Text(stringResource(R.string.summary_setup_title), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
             Text(stringResource(R.string.summary_setup_body), style = MaterialTheme.typography.bodyMedium)
             Button(onClick = onSetUpAi, modifier = Modifier.padding(top = 4.dp), colors = pillButtonColors()) { Text(stringResource(R.string.summary_setup_action)) }
@@ -209,19 +230,20 @@ private fun SetupCard(onSetUpAi: () -> Unit) {
 
 @Composable
 private fun SummaryIntro(preset: String, hasCustom: Boolean, onPreset: (String) -> Unit, onSummarize: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Anchored to the start edge like every row: no centred layouts.
+    Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(64.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            SparkIcon(Modifier.size(30.dp))
         }
         Text(stringResource(R.string.summary_intro_title), style = MaterialTheme.typography.titleMedium)
         Text(stringResource(R.string.summary_intro_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             PresetPicker(preset, hasCustom, onPreset)
             Button(onClick = onSummarize, colors = pillButtonColors()) {
-                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                SparkIcon(Modifier.size(18.dp))
                 Spacer(Modifier.size(8.dp))
                 Text(stringResource(R.string.summary_summarize))
             }
@@ -262,7 +284,7 @@ private fun QuestionBubble(question: String, onRemove: (() -> Unit)?) {
             question,
             Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(MaterialTheme.shapes.large)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
@@ -282,13 +304,19 @@ private fun QuestionBubble(question: String, onRemove: (() -> Unit)?) {
 
 @Composable
 private fun ErrorLine(message: String, onRetry: () -> Unit) {
+    // An error is ink on a faint spark: red is recording.
     Row(
-        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .padding(start = 14.dp, end = 4.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
-        Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(20.dp))
+        Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
         TextButton(onClick = onRetry) { Text(stringResource(R.string.lib_retry)) }
     }
 }
@@ -304,17 +332,16 @@ internal fun AskBar(asking: Boolean, onAsk: (String) -> Unit, modifier: Modifier
             question.clearText()
         }
     }
-    // Pocket's Ask dock: a white pill with a green-tinted edge, on the sliding glow.
+    // A floating bar over the page: frosted glass and a true pill, quiet. The glow is for the answer, not the box.
     Surface(modifier, color = Color.Transparent) {
         Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                GlowBehind(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), shape = DockShape) {
+                Box(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .softShadow(DockShape, 2.dp)
-                            .background(MaterialTheme.colorScheme.surface, DockShape)
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f), DockShape)
+                            .glass(DockShape, strong = true)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, DockShape)
                             .padding(4.dp),
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -327,7 +354,7 @@ internal fun AskBar(asking: Boolean, onAsk: (String) -> Unit, modifier: Modifier
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             onKeyboardAction = { send() },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
-                            shape = RoundedCornerShape(24.dp),
+                            shape = DockShape,
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = Color.Transparent,
                                 unfocusedContainerColor = Color.Transparent,
@@ -352,7 +379,8 @@ internal fun AskBar(asking: Boolean, onAsk: (String) -> Unit, modifier: Modifier
     }
 }
 
-private val DockShape = RoundedCornerShape(28.dp)
+/** Half the one-line height (56dp field + 4dp padding each side): a pill, which stays round as it grows. */
+private val DockShape = RoundedCornerShape(32.dp)
 
 @Preview(showBackground = true)
 @Composable

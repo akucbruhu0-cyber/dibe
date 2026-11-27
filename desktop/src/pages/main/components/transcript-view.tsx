@@ -17,6 +17,7 @@ import QuietRow from './quiet-row'
 import { SpeakerLabel } from './speaker-label'
 import SummaryView from './summary-view'
 import { EdgeFade } from '~/components/edge-fade'
+import { SparkIcon } from '~/components/spark-icon'
 
 /** Segment timestamps are centiseconds (see `formatTimestamp` / `asJson` in lib/transcript). */
 const CENTISECONDS_PER_SECOND = 100
@@ -628,14 +629,14 @@ export default function TranscriptView({
 						onRename={(name) => queue.renameJob(job.id, name)}
 					/>
 
-					{job.status === 'error' && <p className="mb-8 text-sm text-destructive">{job.error}</p>}
+					{job.status === 'error' && <p className="mb-8 rounded-xl bg-error-surface px-4 py-2.5 text-sm text-foreground">{job.error}</p>}
 
 					{canTranscribeSaved && !query ? (
 						<div className="flex min-h-[46vh] items-center justify-center py-10">
 							<div
 								dir={interfaceDirection}
-								className="flex w-full max-w-md flex-col items-center rounded-2xl border border-border/60 bg-card/55 px-8 py-10 text-center shadow-xs">
-								<div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
+								className="flex w-full max-w-md flex-col items-center rounded-2xl border border-border bg-muted px-8 py-10 text-center">
+								<div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-card text-muted-foreground">
 									<AudioLines className="h-5 w-5" />
 								</div>
 								<h2 className="text-base font-semibold text-foreground">{m.recordingReady()}</h2>
@@ -688,14 +689,20 @@ export default function TranscriptView({
 						})}
 					</div>
 
-					{running && <div className={cn('mt-8 h-4 w-24 animate-pulse rounded-full bg-muted')} />}
+					{/* The working edge: the model is still transcribing, so this is what glows. */}
+					{running && (
+						<div data-glow="on" className="glow mt-8 inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm text-muted-foreground">
+							<SparkIcon className="h-3.5 w-3.5" />
+							{m.transcribing()}
+						</div>
+					)}
 				</div>
 			</div>
 
 			{/* Scrolling away stops the follow; this brings it back instead of hunting for the line. */}
 			{/* AnimatePresence keeps the pill mounted long enough to fade back out. */}
 			<AnimatePresence>
-			<EdgeFade />
+				<EdgeFade />
 				{showJump && (
 					<motion.button
 						type="button"

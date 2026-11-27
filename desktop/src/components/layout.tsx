@@ -133,7 +133,7 @@ export default function Layout({ children, sidebar, bottomBar }: LayoutProps) {
 				{sidebar}
 				{/* The content floats on the shell as one white card; the sidebar sits on the shell itself. */}
 				<div
-					className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] bg-card shadow-hairline"
+					className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[22px] bg-card shadow-hairline"
 					style={{ direction: getTextDirection() }}>
 					<header data-tauri-drag-region className="flex h-14 shrink-0 items-center justify-end gap-4 pe-4"></header>
 					{/*

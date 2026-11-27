@@ -81,9 +81,9 @@ import app.dibe.android.ui.components.LocalReducedMotion
 import app.dibe.android.ui.components.PulseDot
 import app.dibe.android.ui.components.formatClock
 import app.dibe.android.ui.components.GlowBehind
+import app.dibe.android.ui.theme.LocalDibeColors
 import app.dibe.android.ui.components.glass
-import app.dibe.android.ui.components.pillIconButtonColors
-import app.dibe.android.ui.theme.Brand
+import app.dibe.android.ui.components.liveIconButtonColors
 import app.dibe.android.ui.theme.DibeTheme
 import kotlinx.coroutines.launch
 
@@ -235,15 +235,28 @@ private fun RecordingPill(state: RecordingState, onOpen: () -> Unit, onStop: () 
     val paused = state.phase == RecordingPhase.PAUSED
     val time = formatClock(state.elapsedMs)
     val description = stringResource(if (paused) R.string.bubble_paused_desc else R.string.bubble_recording_desc, time)
-    GlowBehind(active = !paused) {
+    // Live, not AI: the red dot and the running clock say it, no glow.
+    Box {
         BubbleSurface(description, onOpen) {
             Row(Modifier.height(56.dp).padding(start = 18.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
-                    PulseDot(if (paused) MaterialTheme.colorScheme.onSurfaceVariant else Brand.Green, pulsing = !paused, size = 10.dp)
+                    PulseDot(if (paused) MaterialTheme.colorScheme.onSurfaceVariant else LocalDibeColors.current.live, pulsing = !paused, size = 10.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text(time, fontFamily = ClockFamily, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        time,
+                        fontFamily = ClockFamily,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (paused) MaterialTheme.colorScheme.onSurface else LocalDibeColors.current.live,
+                    )
                     Spacer(Modifier.width(10.dp))
-                    LevelMeter(if (paused) 0f else state.level, barWidth = 2.dp, gap = 2.dp, minHeight = 4.dp, maxHeight = 16.dp)
+                    LevelMeter(
+                        if (paused) 0f else state.level,
+                        color = MaterialTheme.colorScheme.primary,
+                        barWidth = 2.dp,
+                        gap = 2.dp,
+                        minHeight = 4.dp,
+                        maxHeight = 16.dp,
+                    )
                 }
                 Spacer(Modifier.width(4.dp))
                 if (state.phase == RecordingPhase.FINISHING) {
@@ -257,7 +270,7 @@ private fun RecordingPill(state: RecordingState, onOpen: () -> Unit, onStop: () 
                             onStop()
                         },
                         enabled = state.phase != RecordingPhase.STARTING,
-                        colors = pillIconButtonColors(),
+                        colors = liveIconButtonColors(),
                     ) { Icon(Icons.Rounded.Stop, stringResource(R.string.rec_stop)) }
                 }
             }
@@ -272,6 +285,8 @@ private fun FilePill(job: FileJobState, onClick: () -> Unit) {
         FilePhase.FAILED -> stringResource(R.string.bubble_file_failed) to stringResource(R.string.bubble_file_failed_desc, job.name)
         else -> "${job.progress}%" to stringResource(R.string.bubble_file_running_desc, job.name, job.progress)
     }
+    // The model is transcribing this file: it glows until the work ends, then fades out.
+    GlowBehind(active = job.phase != FilePhase.DONE && job.phase != FilePhase.FAILED) {
     BubbleSurface(description, onClick) {
         Row(
             Modifier.height(56.dp).padding(start = 12.dp, end = 18.dp).clearAndSetSemantics {},
@@ -293,6 +308,7 @@ private fun FilePill(job: FileJobState, onClick: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text(label, style = MaterialTheme.typography.labelLarge, fontFamily = if (job.phase == FilePhase.TRANSCRIBING) ClockFamily else null)
         }
+    }
     }
 }
 

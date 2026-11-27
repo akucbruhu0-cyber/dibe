@@ -283,7 +283,7 @@ internal class VisualDrawing(
         const val TINT = 0xFFF1F7F2.toInt()
 
         /** The screen's palette (ui/transcript/VisualViews.kt), so the file matches the app. */
-        val Palette = intArrayOf(0xFF007AFF.toInt(), 0xFFFF3B30.toInt(), 0xFF34C759.toInt(), 0xFFFF9500.toInt(), 0xFFAF52DE.toInt(), 0xFF5AC8FA.toInt(), 0xFFFF2D55.toInt(), 0xFFFFCC00.toInt())
+        val Palette = intArrayOf(0xFF1E6A2E.toInt(), 0xFF3E8ED0.toInt(), 0xFFE8963F.toInt(), 0xFF8B74E0.toInt(), 0xFF2FA58F.toInt(), 0xFFD9669B.toInt(), 0xFF7DBB5A.toInt(), 0xFF4D6656.toInt())
 
         fun colorOf(index: Int, own: Long?) = own?.let { (0xFF000000 or it).toInt() } ?: Palette[index % Palette.size]
 

@@ -1,6 +1,6 @@
 package app.dibe.android.ui.recording
 
-import androidx.compose.animation.Animatable
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -50,6 +50,14 @@ import app.dibe.android.R
 import app.dibe.android.data.Segment
 import app.dibe.android.ui.components.ClockFamily
 import app.dibe.android.ui.components.EaseOutStrong
+import app.dibe.android.ui.components.liveWordText
+import app.dibe.android.ui.theme.LocalDibeColors
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import app.dibe.android.ui.components.LocalReducedMotion
 import app.dibe.android.ui.components.formatClock
 import app.dibe.android.ui.components.glass
@@ -59,8 +67,8 @@ import kotlinx.coroutines.launch
 private const val PARTIAL_KEY = "partial"
 
 /**
- * The transcript as it is spoken: settled lines in the text colour, the line still forming in grey,
- * which settles into colour when it becomes final (desktop `live-settle`).
+ * The transcript as it is spoken: every line in ink, the newest word of the line still forming in
+ * the glow until the next word arrives.
  *
  * Laid out in reverse, newest at index 0: while the reader is at the live edge the list stays
  * pinned to it for free; once they scroll up, the keyed lines hold still and a pill offers the way
@@ -71,8 +79,6 @@ fun LiveTranscript(finals: List<Segment>, partial: String?, emptyText: String, m
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val reduced = LocalReducedMotion.current
-    // Lines already there when the screen opened don't replay the settle.
-    val firstNew = remember { finals.size }
     val forming = partial?.takeIf { it.isNotBlank() }
     // The list keeps its place by the key of the first visible line, so a new line at index 0 would
     // land out of view: while the reader is at the live edge, follow it explicitly.
@@ -86,10 +92,9 @@ fun LiveTranscript(finals: List<Segment>, partial: String?, emptyText: String, m
         if (finals.isEmpty() && forming == null) {
             Text(
                 emptyText,
-                Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                Modifier.align(Alignment.TopStart).padding(horizontal = 20.dp, vertical = 16.dp),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
             )
         }
         // Long-press selects words to copy, across the lines on screen; the times stay out of it.
@@ -100,15 +105,14 @@ fun LiveTranscript(finals: List<Segment>, partial: String?, emptyText: String, m
                 reverseLayout = true,
                 // Short transcripts start at the top like a page, not at the bottom like a chat.
                 verticalArrangement = Arrangement.Top,
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 72.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 96.dp),
             ) {
                 if (forming != null) {
-                    item(key = PARTIAL_KEY) { Line(null, forming, MaterialTheme.colorScheme.onSurfaceVariant) }
+                    item(key = PARTIAL_KEY) { FormingLine(forming, reduced) }
                 }
                 items(count = finals.size, key = { finals.size - 1 - it }) { position ->
-                    val index = finals.size - 1 - position
-                    val settle = !reduced && index >= firstNew && index == finals.lastIndex
-                    FinalLine(finals[index], settle)
+                    val segment = finals[finals.size - 1 - position]
+                    Line(formatClock(segment.start * 10), AnnotatedString(segment.text.trim()))
                 }
             }
         }
@@ -135,13 +139,25 @@ fun LiveTranscript(finals: List<Segment>, partial: String?, emptyText: String, m
     }
 }
 
+/**
+ * The line still being heard: ink, with its newest word in the glow until the next one arrives.
+ * Each new word fades in over 320ms as it lands.
+ */
 @Composable
-private fun FinalLine(segment: Segment, settle: Boolean) {
-    val target = MaterialTheme.colorScheme.onSurface
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val color = remember { Animatable(if (settle) muted else target) }
-    LaunchedEffect(target) { color.animateTo(target, tween(200, easing = EaseOutStrong)) }
-    Line(formatClock(segment.start * 10), segment.text.trim(), color.value)
+private fun FormingLine(text: String, reduced: Boolean) {
+    val words = remember(text) { text.trim().split(Regex("\\s+")).size }
+    val land = remember { Animatable(1f) }
+    LaunchedEffect(words) {
+        if (!reduced) {
+            land.snapTo(0f)
+            land.animateTo(1f, tween(320, easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)))
+        }
+    }
+    // A span's brush spans the whole paragraph, so the gradient repeats every ~word width: any word, anywhere
+    // on the line, shows all three colours.
+    val period = with(LocalDensity.current) { 56.dp.toPx() }
+    val brush = Brush.linearGradient(LocalDibeColors.current.liveWord, Offset.Zero, Offset(period, 0f), TileMode.Mirror)
+    Line(null, liveWordText(text, brush, land.value))
 }
 
 /**
@@ -149,13 +165,13 @@ private fun FinalLine(segment: Segment, settle: Boolean) {
  * direction of its own words, so Hebrew reads right to left (time on the right) even in an English UI.
  */
 @Composable
-private fun Line(time: String?, text: String, color: Color) {
-    val direction = if (isRtlText(text)) LayoutDirection.Rtl else LayoutDirection.Ltr
-    CompositionLocalProvider(LocalLayoutDirection provides direction) { TimedRow(time, text, color) }
+private fun Line(time: String?, text: AnnotatedString) {
+    val direction = if (isRtlText(text.text)) LayoutDirection.Rtl else LayoutDirection.Ltr
+    CompositionLocalProvider(LocalLayoutDirection provides direction) { TimedRow(time, text) }
 }
 
 @Composable
-private fun TimedRow(time: String?, text: String, color: Color) {
+private fun TimedRow(time: String?, text: AnnotatedString) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         DisableSelection {
             Text(
@@ -166,6 +182,6 @@ private fun TimedRow(time: String?, text: String, color: Color) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = color, textAlign = TextAlign.Justify)
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Justify)
     }
 }

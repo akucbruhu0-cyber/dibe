@@ -1,5 +1,5 @@
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { Bot, FileJson } from 'lucide-react'
+import { Plug, FileJson } from 'lucide-react'
 import { m } from '~/paraglide/messages.js'
 import { ReactComponent as LinkIcon } from '~/icons/link.svg'
 import { Switch } from '~/components/ui/switch'
@@ -40,7 +40,7 @@ export function ApiSection({ vm }: { vm: SettingsViewModel }) {
 					onClick={() => vm.installAgentSkill('claude')}
 				/>
 				<ActionRow label={m.installSkillCodex()} icon={<CodexMark />} disabled={!vm.apiBaseUrl} onClick={() => vm.installAgentSkill('codex')} />
-				<ActionRow label={m.copyAgentSkill()} icon={<Bot className="h-4 w-4" />} disabled={!vm.apiBaseUrl} onClick={vm.copyAgentSkill} />
+				<ActionRow label={m.copyAgentSkill()} icon={<Plug className="h-4 w-4" />} disabled={!vm.apiBaseUrl} onClick={vm.copyAgentSkill} />
 				<SettingsNote>
 					<span className="italic">{m.agentPromptHint()}</span>
 				</SettingsNote>

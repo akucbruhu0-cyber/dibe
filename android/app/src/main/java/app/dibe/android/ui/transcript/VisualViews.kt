@@ -76,7 +76,7 @@ import java.text.NumberFormat
 import kotlin.math.roundToInt
 
 /** Distinct in light and dark; a row's own `#hex` wins. */
-private val Palette = listOf(0x007AFF, 0xFF3B30, 0x34C759, 0xFF9500, 0xAF52DE, 0x5AC8FA, 0xFF2D55, 0xFFCC00).map { Color(0xFF000000 or it.toLong()) }
+private val Palette = listOf(0x1E6A2E, 0x3E8ED0, 0xE8963F, 0x8B74E0, 0x2FA58F, 0xD9669B, 0x7DBB5A, 0x4D6656).map { Color(0xFF000000 or it.toLong()) }
 
 private fun colorOf(index: Int, own: Long?) = own?.let { Color(0xFF000000 or it) } ?: Palette[index % Palette.size]
 

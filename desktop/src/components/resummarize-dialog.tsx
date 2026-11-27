@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Button } from '~/components/ui/button'
 import { Spinner } from '~/components/ui/spinner'
 import { Textarea } from '~/components/ui/textarea'
-import { FileText, ImageIcon, Paperclip, Sparkles, X } from 'lucide-react'
+import { FileText, ImageIcon, Paperclip, X } from 'lucide-react'
 import {
 	ATTACHMENT_EXTENSIONS,
 	MAX_ATTACHMENT_MB,
@@ -21,6 +21,7 @@ import {
 } from '~/lib/ai'
 import { presetLabel } from '~/pages/settings/sections/ai'
 import { usePreferenceProvider } from '~/providers/preference'
+import { SparkIcon } from '~/components/spark-icon'
 
 interface ResummarizeDialogProps {
 	onSubmit: (prompt: string, files: Attachment[]) => void
@@ -91,7 +92,7 @@ export default function ResummarizeDialog({ onSubmit, loading, open: openProp, o
 			{!controlled && (
 				<DialogTrigger asChild>
 					<Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" disabled={loading}>
-						<Sparkles className="h-4 w-4" />
+						<SparkIcon className="h-4 w-4" />
 					</Button>
 				</DialogTrigger>
 			)}
