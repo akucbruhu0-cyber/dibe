@@ -1,3 +1,4 @@
+import { setBusy } from '~/lib/busy'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { webviewWindow } from '@tauri-apps/api'
@@ -152,6 +153,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 		[manualRecording, recordingShortcut.isShortcutRecording],
 	)
 	const link = useAudioDownload(transcribeDownloads)
+
+	// An update must not install over a recording, a transcription or a summary being written.
+	useEffect(() => setBusy('recording', recording.isRecording), [recording.isRecording])
+	useEffect(() => setBusy('transcribing', queue.running), [queue.running])
+	const writing = Object.values(summaries.pending).some(Boolean) || Object.values(summaries.asking).some(Boolean)
+	useEffect(() => setBusy('ai', writing), [writing])
 
 	useEffect(() => {
 		recordingShortcut.setNormalRecordingActive(recording.isRecording)

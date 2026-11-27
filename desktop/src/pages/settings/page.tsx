@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip
 import { ModifyState } from '~/lib/types'
 import { viewModel } from './view-model'
 import { Button } from '~/components/ui/button'
+import { UpdateCheckButton } from './update-check-button'
 import { AdvancedSection } from './sections/advanced'
 import { AutoExportSection } from './sections/auto-export'
 import { ApiSection } from './sections/api'
@@ -158,6 +159,7 @@ export default function SettingsPage({ setVisible, scrollTo }: SettingsPageProps
 					</nav>
 					{/* The version is also the way into its own release notes — one line, not two affordances. */}
 					<div className="mt-2 border-t border-border/55 pt-3">
+						<UpdateCheckButton />
 						<Tooltip>
 							<TooltipTrigger asChild>
 								<button
