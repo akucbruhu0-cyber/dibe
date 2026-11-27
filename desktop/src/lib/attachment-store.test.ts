@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { adoptPending, attachToProject, detachFromProject, listPending, readStored, removePending, safeFileName, stagePending } from './attachment-store'
+import { adoptPending, attachToProject, detachFromProject, discardPending, listPending, readStored, removePending, safeFileName, stagePending } from './attachment-store'
 import { readTranscript, updateTranscriptSummary } from './transcripts-store'
 
 const disk = vi.hoisted(() => new Map<string, string>())
@@ -124,6 +124,15 @@ describe('files added while recording', () => {
 		expect(list.map((item) => item.file)).toEqual(['attachments/slides.txt'])
 		expect(disk.get('/documents/DIBE/lesson/attachments/slides.txt')).toBe('slide one')
 		expect(await listPending()).toEqual([])
+	})
+
+	it('never carry over from a recording that was not saved into the next one', async () => {
+		await stagePending('/downloads/slides.txt')
+
+		await discardPending()
+
+		expect(await listPending()).toEqual([])
+		expect(await adoptPending(RECORD)).toEqual([])
 	})
 
 	it('can be taken back before then', async () => {

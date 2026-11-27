@@ -17,6 +17,12 @@ describe('pptxText', () => {
 		expect(attachmentKind('deck.PPTX')).toBe('text')
 	})
 
+	it('refuses a file that unpacks to far more than a presentation could hold', () => {
+		const bomb = zipSync({ 'ppt/slides/slide1.xml': new Uint8Array(101 * 1024 * 1024) })
+
+		expect(() => pptxText(bomb)).toThrow('too large')
+	})
+
 	it('refuses a zip with no slides', () => {
 		expect(() => pptxText(zipSync({ 'word/document.xml': slide('x') }))).toThrow('Not a presentation')
 	})

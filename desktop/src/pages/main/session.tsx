@@ -1,3 +1,4 @@
+import { discardPending } from '~/lib/attachment-store'
 import { setBusy } from '~/lib/busy'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -156,6 +157,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
 	// An update must not install over a recording, a transcription or a summary being written.
 	useEffect(() => setBusy('recording', recording.isRecording), [recording.isRecording])
+	// A new recording starts with no files of its own.
+	useEffect(() => {
+		if (recording.isRecording) void discardPending().catch((error) => console.warn('could not clear waiting attachments:', error))
+	}, [recording.isRecording])
 	useEffect(() => setBusy('transcribing', queue.running), [queue.running])
 	const writing = Object.values(summaries.pending).some(Boolean) || Object.values(summaries.asking).some(Boolean)
 	useEffect(() => setBusy('ai', writing), [writing])

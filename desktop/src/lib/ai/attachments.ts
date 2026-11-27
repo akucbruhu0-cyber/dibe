@@ -64,6 +64,22 @@ function base64(bytes: Uint8Array) {
 	return btoa(binary)
 }
 
+/** Far beyond any real document's text; a small file can be crafted to unpack to gigabytes. */
+const MAX_UNPACKED_BYTES = 100 * 1024 * 1024
+
+/** The entries of an Office file (a zip) that `wanted` picks, within the unpacked limit. */
+function unpack(bytes: Uint8Array, wanted: (name: string) => boolean) {
+	let total = 0
+	return unzipSync(bytes, {
+		filter: (file) => {
+			if (!wanted(file.name)) return false
+			total += file.originalSize
+			if (total > MAX_UNPACKED_BYTES) throw new Error('The file is too large once unpacked')
+			return true
+		},
+	})
+}
+
 const WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 
 /**
@@ -71,7 +87,7 @@ const WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
  * w:tab and w:br between them. One line per paragraph, tables' cells included, in document order.
  */
 export function docxText(bytes: Uint8Array) {
-	const xml = unzipSync(bytes, { filter: (file) => file.name === 'word/document.xml' })['word/document.xml']
+	const xml = unpack(bytes, (name) => name === 'word/document.xml')['word/document.xml']
 	if (!xml) throw new Error('Not a Word document (.docx)')
 	const document = new DOMParser().parseFromString(new TextDecoder().decode(xml), 'application/xml')
 	const piece = (node: Element) => {
@@ -89,7 +105,7 @@ const SLIDE = /^ppt\/slides\/slide(\d+)\.xml$/
 
 /** A .pptx is a zip with one XML file per slide, its text in a:t inside paragraphs. In slide order. */
 export function pptxText(bytes: Uint8Array) {
-	const slides = Object.entries(unzipSync(bytes, { filter: (file) => SLIDE.test(file.name) }))
+	const slides = Object.entries(unpack(bytes, (name) => SLIDE.test(name)))
 		.map(([name, xml]) => ({ number: Number(SLIDE.exec(name)![1]), xml }))
 		.sort((a, b) => a.number - b.number)
 	if (!slides.length) throw new Error('Not a presentation (.pptx)')

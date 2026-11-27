@@ -4,7 +4,7 @@
  */
 const reasons = new Set<string>()
 
-export function setBusy(reason: 'recording' | 'transcribing' | 'ai', busy: boolean) {
+export function setBusy(reason: 'recording' | 'transcribing' | 'ai' | 'dictation', busy: boolean) {
 	if (busy) reasons.add(reason)
 	else reasons.delete(reason)
 }

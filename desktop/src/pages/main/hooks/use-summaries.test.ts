@@ -3,13 +3,26 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_AI } from '~/lib/ai'
 import type { Job } from './use-transcribe-queue'
-import { shouldAutoSummarize, shouldAutoTitle } from './use-summaries'
+import { shouldAutoSummarize, shouldAutoTitle, transcriptRoom } from './use-summaries'
 
 const segments = [{ start: 0, stop: 1, text: 'New transcript' }]
 
 function completed(overrides: Partial<Pick<Job, 'status' | 'hydrated' | 'summary' | 'segments'>> = {}) {
 	return { status: 'done', hydrated: false, summary: undefined, segments, ...overrides } as Pick<Job, 'status' | 'hydrated' | 'summary' | 'segments'>
 }
+
+describe('room for the transcript beside the prompt', () => {
+	const text = { name: 'a.txt', kind: 'text' as const, mime: 'text/plain', data: 'x'.repeat(6000) }
+
+	it('lets a long prompt without attachments be, as before: the transcript is chunked around it', () => {
+		expect(() => transcriptRoom('p'.repeat(6000), [], 4096)).not.toThrow()
+	})
+
+	it('refuses attached text that would crowd the transcript out', () => {
+		expect(() => transcriptRoom(`prompt\n${text.data}`, [text], 4096)).toThrow()
+		expect(transcriptRoom(`prompt\n${text.data}`, [text], 65_536)).toBeGreaterThan(0)
+	})
+})
 
 describe('automatic summaries', () => {
 	it('is opt-in by default', () => {

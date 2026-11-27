@@ -1,3 +1,4 @@
+import { setBusy } from '~/lib/busy'
 import { ReactNode, createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { notify } from '~/lib/notify'
@@ -105,6 +106,9 @@ export function HotkeyProvider({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		preferenceRef.current = preference
 	}, [preference])
+
+	// Held from the key press until the words are delivered, so an update cannot cut dictation off.
+	useEffect(() => setBusy('dictation', isHotkeyRecording), [isHotkeyRecording])
 
 	useEffect(() => {
 		hotkeyOutputModeRef.current = hotkeyOutputMode

@@ -139,6 +139,11 @@ export async function removePending(id: string) {
 	return changed(await listPending())
 }
 
+/** Drops whatever an unsaved recording left waiting, so it cannot join (and be sent with) the next. */
+export async function discardPending() {
+	for (const item of await listPending()) await removePending(item.id)
+}
+
 /** Moves the waiting files into a project that now exists. One that cannot move stays waiting. */
 export function adoptPending(recordPath: string) {
 	return inTurn(async () => {
