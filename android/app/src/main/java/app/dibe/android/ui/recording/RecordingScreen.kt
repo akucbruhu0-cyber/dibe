@@ -64,6 +64,7 @@ import app.dibe.android.data.Segment
 import app.dibe.android.service.Problem
 import app.dibe.android.service.RecordingPhase
 import app.dibe.android.service.RecordingState
+import app.dibe.android.ui.components.AttachmentRow
 import app.dibe.android.ui.components.ClockFamily
 import app.dibe.android.ui.components.GlowBehind
 import app.dibe.android.ui.components.LevelMeter
@@ -75,6 +76,10 @@ import app.dibe.android.ui.components.glass
 import app.dibe.android.ui.components.hairlineBorder
 import app.dibe.android.ui.components.liveButtonColors
 import app.dibe.android.ui.components.shellBarColors
+import app.dibe.android.ui.settings.isReady
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import app.dibe.android.ui.components.softShadow
 import app.dibe.android.ui.components.message
 import app.dibe.android.ui.theme.LocalDibeColors
@@ -91,6 +96,7 @@ import app.dibe.android.ui.transcript.rememberFindState
 fun RecordingScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
     val sessions = LocalContext.current.app.sessions
     val state by sessions.recording.collectAsStateWithLifecycle()
+    val settings by LocalContext.current.app.settings.settings.collectAsStateWithLifecycle()
     // Re-checked once resumed: `onBack` ignores a screen still animating in or out.
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     // Nothing running and nothing to report (a stale route, a discarded take): nothing to show.
@@ -107,6 +113,14 @@ fun RecordingScreen(onBack: () -> Unit, onOpenModels: () -> Unit) {
             sessions.clearResults()
             onBack()
         },
+        // The lesson's slides can be added while it runs: they wait, then move into its project. Not
+        // while STARTING: only from RECORDING on does a waiting file belong to this recording.
+        attachments = {
+            val added = state.phase in setOf(RecordingPhase.RECORDING, RecordingPhase.PAUSED, RecordingPhase.FINISHING)
+            if (added && settings.ai.isReady()) {
+                AttachmentRow(null, Modifier.heightIn(max = 168.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp))
+            }
+        },
     )
 }
 
@@ -119,6 +133,7 @@ private fun RecordingContent(
     onStop: () -> Unit,
     onOpenModels: () -> Unit,
     onClose: () -> Unit,
+    attachments: @Composable () -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
     val paused = state.phase == RecordingPhase.PAUSED
@@ -243,6 +258,7 @@ private fun RecordingContent(
                         matches, find.cursor,
                     )
                 }
+                attachments()
             }
         }
     }

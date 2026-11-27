@@ -83,13 +83,20 @@ class TranscriptStore(private val root: File) {
     }
 
     suspend fun update(id: String, change: (TranscriptRecord) -> TranscriptRecord): TranscriptRecord =
+        locked(id) { folder, record -> change(record).also { write(folder, it) } }
+
+    /** [block] over the project's folder and record while no other write can move or change them; it runs on the IO dispatcher. */
+    suspend fun <T> locked(id: String, block: (folder: File, record: TranscriptRecord) -> T): T =
         writes.withLock {
             withContext(Dispatchers.IO) {
                 val folder = folder(id) ?: throw IOException("no transcript $id")
                 val record = readRecord(folder) ?: throw IOException("unreadable transcript $id")
-                change(record).also { writeAtomic(File(folder, RECORD), it) }
+                block(folder, record)
             }
         }
+
+    /** Only from inside [locked]. */
+    fun write(folder: File, record: TranscriptRecord) = writeAtomic(File(folder, RECORD), record)
 
     /** The project's own media copy; every save names it `audio.<ext>`, so no record read is needed. */
     fun audioFile(id: String): File? =
@@ -277,8 +284,12 @@ class TranscriptStore(private val root: File) {
                 null
             }
 
+        @OptIn(ExperimentalSerializationApi::class)
+        private val KNOWN_KEYS = TranscriptRecord.serializer().descriptor.let { d -> List(d.elementsCount, d::getElementName).toSet() }
+
         fun encodeRecord(record: TranscriptRecord): String {
-            val element = json.encodeToJsonElement(TranscriptRecord.serializer(), record.copy(thread = record.thread?.ifEmpty { null })).jsonObject
+            val tidy = record.copy(thread = record.thread?.ifEmpty { null }, attachments = record.attachments?.ifEmpty { null })
+            val element = JsonObject(json.encodeToJsonElement(TranscriptRecord.serializer(), tidy).jsonObject + record.unknown)
             if (record.modelPath != null) return json.encodeToString(JsonObject.serializer(), element)
             // The desktop writes `"modelPath": null` where every other absent field is left out.
             val shaped = buildMap<String, JsonElement> {
@@ -346,6 +357,23 @@ class TranscriptStore(private val root: File) {
                         ?.ifEmpty { null }
                     Meeting(title, start, end, fields.string("calendar"), attendees)
                 },
+                attachments = (record["attachments"] as? JsonArray)?.mapNotNull(::attachmentEntry)?.ifEmpty { null },
+                unknown = record.filterKeys { it !in KNOWN_KEYS },
+            )
+        }
+
+        /** Only a file directly inside the project's attachments folder: a record is a file anyone can edit. */
+        private fun attachmentEntry(value: JsonElement): StoredAttachment? {
+            val fields = value as? JsonObject ?: return null
+            val file = fields.string("file") ?: return null
+            val parts = file.split('/', '\\')
+            if (parts.size != 2 || parts[0] != ATTACHMENTS_FOLDER || parts[1] in setOf("", ".", "..")) return null
+            return StoredAttachment(
+                id = fields.string("id") ?: return null,
+                name = fields.string("name") ?: return null,
+                file = file,
+                mime = fields.string("mime") ?: return null,
+                source = fields.string("source") ?: "device",
             )
         }
 

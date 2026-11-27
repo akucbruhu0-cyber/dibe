@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import app.dibe.android.DibeApp
 import app.dibe.android.R
 import app.dibe.android.ai.AiException
+import app.dibe.android.ai.AiPlatform
+import app.dibe.android.ai.Attachment
 import app.dibe.android.ai.VisualPass
 import app.dibe.android.data.AiThreadEntry
 import app.dibe.android.data.TranscriptRecord
@@ -71,6 +73,8 @@ sealed interface TranscriptEffect {
     data object Deleted : TranscriptEffect
     data class Message(@StringRes val text: Int) : TranscriptEffect
     data class Share(val uri: Uri, val mime: String) : TranscriptEffect
+    /** Attached files a request went without. */
+    data class SkippedFiles(val names: List<String>) : TranscriptEffect
 }
 
 class TranscriptViewModel(private val app: DibeApp, private val handle: SavedStateHandle, private val initialId: String) :
@@ -83,6 +87,9 @@ class TranscriptViewModel(private val app: DibeApp, private val handle: SavedSta
         set(value) {
             handle[ID] = value
         }
+
+    /** The id now, which a rename (or a restored process) may have moved past the one the screen was opened with. */
+    val projectId: String get() = id
 
     private val _state = MutableStateFlow(TranscriptUiState())
     val state: StateFlow<TranscriptUiState> = _state.asStateFlow()
@@ -180,7 +187,7 @@ class TranscriptViewModel(private val app: DibeApp, private val handle: SavedSta
             try {
                 val saved = app.settings.settings.value.ai
                 val settings = if (preset == saved.preset) saved else saved.copy(preset = preset, prompt = "")
-                val summary = app.ai.summarize(record, settings, uiLanguage())
+                val summary = app.ai.summarize(record, settings, uiLanguage(), files = attachedFiles(settings.platform))
                 val updated = store.update(id) { it.copy(summary = summary) }
                 _state.update { it.copy(record = updated) }
                 // A (re)summary also names a project that still has the app's name; the store watcher above shows it.
@@ -221,7 +228,8 @@ class TranscriptViewModel(private val app: DibeApp, private val handle: SavedSta
         viewModelScope.launch {
             _state.update { it.copy(asking = text, askError = null, failedQuestion = null) }
             try {
-                val answer = app.ai.ask(record, text, app.settings.settings.value.ai, uiLanguage())
+                val settings = app.settings.settings.value.ai
+                val answer = app.ai.ask(record, text, settings, uiLanguage(), files = attachedFiles(settings.platform))
                 val updated = store.update(id) { it.copy(thread = it.thread.orEmpty() + AiThreadEntry(text, answer)) }
                 _state.update { it.copy(record = updated) }
             } catch (e: CancellationException) {
@@ -233,6 +241,13 @@ class TranscriptViewModel(private val app: DibeApp, private val handle: SavedSta
                 _state.update { it.copy(asking = null) }
             }
         }
+    }
+
+    /** The project's attached files, read for one request; those the model cannot take are named to the user. */
+    private suspend fun attachedFiles(platform: AiPlatform): List<Attachment> {
+        val read = app.attachments.read(id, platform)
+        if (read.unreadable.isNotEmpty()) _effects.send(TranscriptEffect.SkippedFiles(read.unreadable))
+        return read.files
     }
 
     fun share(options: ExportOptions) {

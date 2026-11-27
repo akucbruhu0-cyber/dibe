@@ -52,6 +52,7 @@ class DibeService : LifecycleService() {
     private lateinit var notifications: Notifications
     private lateinit var wakeLock: PowerManager.WakeLock
     private var recording: RecordingSession? = null
+    private var recovery: Job? = null
     private var fileJob: Job? = null
     /** Recovery and summaries: short work that keeps the service alive but has no state of its own. */
     private val chores = mutableSetOf<Job>()
@@ -69,7 +70,7 @@ class DibeService : LifecycleService() {
         // Listed before any new recording can create its file, so only a dead session's files are taken.
         val leftovers = leftoverRecordings(this)
         File(filesDir, FILE_JOBS_DIR).deleteRecursively()
-        if (leftovers.isNotEmpty()) chore { recoverRecordings(leftovers) }
+        if (leftovers.isNotEmpty()) recovery = chore { recoverRecordings(leftovers) }
         lifecycleScope.launch {
             combine(sessions.recording, sessions.fileJob) { r, f ->
                 listOf(r.phase, r.progress, r.warning, f?.name, f?.phase, f?.progress)
@@ -153,7 +154,7 @@ class DibeService : LifecycleService() {
             )
             projection
         }
-        session = RecordingSession(this, source, projection, force, liveAllowed = fileJob == null)
+        session = RecordingSession(this, source, projection, force, liveAllowed = fileJob == null, recovery)
         recording = session
         holdWakeLock()
         lifecycleScope.launch {
@@ -233,6 +234,7 @@ class DibeService : LifecycleService() {
 
     /** Saves recordings a dead process left behind as transcripts without text, audio kept. */
     private suspend fun recoverRecordings(files: List<File>) = withContext(Dispatchers.IO) {
+        val waiting = app.attachments.pendingFiles()
         for (file in files) {
             try {
                 if (repairWav(file) == 0L) {
@@ -248,7 +250,9 @@ class DibeService : LifecycleService() {
                     createdAt = endedAt.toString(),
                     segments = emptyList(),
                 )
-                app.store.save(record, file)
+                val entry = app.store.save(record, file)
+                // Files still waiting are the latest recording's: each new one starts by clearing them.
+                if (file == files.last()) app.attachments.adopt(entry.id, waiting)
                 Log.i(TAG, "recovered ${file.name}")
             } catch (e: IOException) {
                 Log.e(TAG, "could not recover ${file.name}; it stays for the next start", e)
@@ -256,7 +260,7 @@ class DibeService : LifecycleService() {
         }
     }
 
-    private fun chore(block: suspend () -> Unit) {
+    private fun chore(block: suspend () -> Unit): Job {
         holdWakeLock()
         // Lazy: Main.immediate would otherwise run a block that never suspends to its end before it is tracked.
         val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
@@ -274,6 +278,7 @@ class DibeService : LifecycleService() {
             stopIfIdle()
         }
         job.start()
+        return job
     }
 
     private fun currentTypes(): Int {

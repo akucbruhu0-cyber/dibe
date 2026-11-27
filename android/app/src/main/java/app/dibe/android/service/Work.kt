@@ -108,7 +108,8 @@ internal suspend fun DibeApp.autoSummarize(id: String) {
     try {
         val record = store.read(id) ?: return
         val language = resources.configuration.locales[0].getDisplayLanguage(Locale.ENGLISH)
-        val summary = this.ai.summarize(record, ai, language)
+        val files = attachments.read(id, ai.platform).files
+        val summary = this.ai.summarize(record, ai, language, files = files)
         store.update(id) { it.copy(summary = summary) }
     } catch (e: CancellationException) {
         throw e

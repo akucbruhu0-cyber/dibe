@@ -34,6 +34,7 @@ import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -65,6 +66,8 @@ internal class RecordingSession(
     private val force: Boolean,
     /** False while a file job holds the engine: the recording is transcribed after it instead. */
     private val liveAllowed: Boolean,
+    /** The service's recovery of dead recordings, when it is running one. */
+    private val recovery: Job?,
 ) {
     private val app = context.app
     private val state = app.sessions.recordingState
@@ -124,8 +127,12 @@ internal class RecordingSession(
         }
         val (file, capture) = opened
         this.capture = capture
-        state.value = RecordingState(phase = RecordingPhase.RECORDING, source = source, warning = baseWarning)
         try {
+            // Recovery claims what a dead recording left waiting before this one clears it. Both
+            // come before RECORDING, the first moment a file can be added for this recording.
+            recovery?.join()
+            app.attachments.beginRecording()
+            state.value = RecordingState(phase = RecordingPhase.RECORDING, source = source, warning = baseWarning)
             return coroutineScope {
                 val liveJob = live?.let { async { runLive(model, it, settings) } }
                 ended.await()
@@ -378,6 +385,8 @@ internal class RecordingSession(
             return null
         }
         if (!keepAudio) file.delete()
+        // Before savedId and the return: the project's screen and the auto summary find the files in it.
+        app.attachments.recordingSaved(entry.id)
         state.value = RecordingState(
             source = source,
             elapsedMs = samples * 1000 / SAMPLE_RATE,

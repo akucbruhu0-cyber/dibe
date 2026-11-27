@@ -1,6 +1,8 @@
 package app.dibe.android.data
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonElement
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -20,6 +22,21 @@ data class AiThreadEntry(val question: String, val answer: String)
 /** The calendar event a recording was named after. [start]/[end] in [isoTimestamp] form; [attendees] are display names. */
 @Serializable
 data class Meeting(val title: String, val start: String, val end: String, val calendar: String? = null, val attendees: List<String>? = null)
+
+/** A file attached for the AI to read, copied into the project folder; the desktop's `StoredAttachment`. */
+@Serializable
+data class StoredAttachment(
+    val id: String,
+    /** The name the user knows the file by. */
+    val name: String,
+    /** The copy, relative to the project folder: `attachments/<file>`. */
+    val file: String,
+    val mime: String,
+    /** `device` or `drive`. */
+    val source: String = "device",
+)
+
+const val ATTACHMENTS_FOLDER = "attachments"
 
 /**
  * Byte-compatible with the desktop `transcript.vibe.json` (desktop/src/lib/transcripts-store.ts),
@@ -41,6 +58,9 @@ data class TranscriptRecord(
     val summary: String? = null,
     val thread: List<AiThreadEntry>? = null,
     val meeting: Meeting? = null,
+    val attachments: List<StoredAttachment>? = null,
+    /** Top-level fields this version does not know, written back so a newer DIBE's data survives a rewrite. */
+    @Transient val unknown: Map<String, JsonElement> = emptyMap(),
 )
 
 /** A saved project as listed, without reading its record. */

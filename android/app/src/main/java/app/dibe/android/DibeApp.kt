@@ -2,6 +2,7 @@ package app.dibe.android
 
 import android.app.Application
 import app.dibe.android.ai.AiClient
+import app.dibe.android.data.AttachmentStore
 import app.dibe.android.data.TranscriptStore
 import app.dibe.android.engine.TranscriptionEngine
 import app.dibe.android.models.DeviceInfo
@@ -16,6 +17,7 @@ class DibeApp : Application() {
     val models by lazy { ModelRepository(this, device) }
     val engine by lazy { TranscriptionEngine() }
     val store by lazy { TranscriptStore(File(filesDir, "transcripts")) }
+    val attachments by lazy { AttachmentStore(store, File(filesDir, "pending-attachments"), File(cacheDir, "incoming-attachments")) }
     val settings by lazy { SettingsStore(this) }
     val ai by lazy { AiClient() }
     val sessions by lazy { Sessions(this) }

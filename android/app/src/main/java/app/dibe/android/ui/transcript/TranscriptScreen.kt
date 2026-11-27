@@ -77,6 +77,8 @@ import app.dibe.android.ui.components.formatClock
 import app.dibe.android.ui.components.shellBarColors
 import app.dibe.android.ui.components.softShadow
 import app.dibe.android.ui.library.ConfirmDialog
+import app.dibe.android.ui.components.AttachmentRow
+import app.dibe.android.ui.components.isolatedNames
 import app.dibe.android.ui.library.EmptyState
 import app.dibe.android.ui.library.TextInputDialog
 import app.dibe.android.ui.settings.AiSetupSheet
@@ -104,6 +106,8 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
                 when (effect) {
                     TranscriptEffect.Deleted -> deleted()
                     is TranscriptEffect.Message -> snackbar.showSnackbar(context.getString(effect.text))
+                    is TranscriptEffect.SkippedFiles ->
+                        snackbar.showSnackbar(context.getString(R.string.attachments_skipped, isolatedNames(effect.names)))
                     is TranscriptEffect.Share -> {
                         val send = Intent(Intent.ACTION_SEND)
                             .setType(effect.mime)
@@ -318,6 +322,7 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
                 onShare = ::shareText,
                 modifier = body,
                 find = summaryFind,
+                attachments = { AttachmentRow(vm.projectId) },
             )
         }
     }

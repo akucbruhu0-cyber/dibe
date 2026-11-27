@@ -111,6 +111,8 @@ internal fun SummaryPane(
     modifier: Modifier = Modifier,
     /** Set while find is open: it searched [summaryTexts] of this record. */
     find: FindHighlights? = null,
+    /** The files the model reads beside the transcript, for this summary and the questions under it. */
+    attachments: @Composable () -> Unit = {},
 ) {
     val record = state.record ?: return
     val scroll = rememberScrollState()
@@ -132,7 +134,7 @@ internal fun SummaryPane(
             Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (!state.aiReady) SetupCard(onSetUpAi)
+            if (!state.aiReady) SetupCard(onSetUpAi) else attachments()
 
             state.summaryError?.let { error -> ErrorLine(stringResource(error)) { actions.summarize(preset) } }
 
