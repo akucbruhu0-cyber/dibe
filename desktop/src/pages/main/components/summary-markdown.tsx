@@ -31,9 +31,18 @@ const components: Components = {
 			<table>{children}</table>
 		</div>
 	),
-	// The model's column alignment is dropped: a cell aligns to the start of its own text.
-	th: ({ children }) => <th dir="auto">{children}</th>,
-	td: ({ children }) => <td dir="auto">{children}</td>,
+	// The model's column alignment is dropped. Each cell's text finds its own direction inside the cell:
+	// on the cell itself that would move its borders and alignment out of line with its column.
+	th: ({ children }) => (
+		<th>
+			<div dir="auto">{children}</div>
+		</th>
+	),
+	td: ({ children }) => (
+		<td>
+			<div dir="auto">{children}</div>
+		</td>
+	),
 }
 
 // A single tilde means "about" far more often than strikethrough.

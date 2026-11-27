@@ -11,7 +11,12 @@ describe('SummaryMarkdown', () => {
 		const { container } = render(<SummaryMarkdown text={'| גישה | Idea |\n|:--|--:|\n| **א** | logic |'} />)
 
 		expect(container.querySelector('.md-table')?.getAttribute('dir')).toBe('rtl')
-		expect([...container.querySelectorAll('th, td')].map((cell) => cell.getAttribute('dir'))).toEqual(['auto', 'auto', 'auto', 'auto'])
+		// A cell keeps the table's direction, so its borders and alignment line up down the column;
+		// only the text inside finds its own.
+		for (const cell of container.querySelectorAll('th, td')) {
+			expect(cell.hasAttribute('dir')).toBe(false)
+			expect(cell.firstElementChild?.getAttribute('dir')).toBe('auto')
+		}
 		// The model's column alignment is ignored: every cell starts at its own start.
 		expect(container.querySelector('td[style], td[align]')).toBeNull()
 		expect(container.querySelector('td strong')?.textContent).toBe('א')

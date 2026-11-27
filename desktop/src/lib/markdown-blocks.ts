@@ -147,6 +147,14 @@ export function columnWeights(table: TableBlock) {
 	return table.header.map((_, c) => Math.min(40, Math.max(10, ...[table.header, ...table.rows].map((row) => runsText(row[c]).length))))
 }
 
+/** More columns than this do not fit across an upright page. */
+const UPRIGHT_COLUMNS = 6
+
+/** Whether any of the texts holds a table that needs the page turned on its side. */
+export function hasWideTable(markdowns: string[]) {
+	return markdowns.some((markdown) => parseMarkdown(markdown).some((block) => block.type === 'table' && block.header.length > UPRIGHT_COLUMNS))
+}
+
 /** A table without columns, for plain text: one list per row, each value under its column's name. */
 function tableText(table: TableBlock) {
 	const header = table.header.map(runsText)
@@ -180,6 +188,7 @@ export function markdownToText(markdown: string): string {
 					: block.type === 'table'
 						? tableText(block)
 						: runsText(block.runs)
+		if (!line) continue
 		// The items of one list stay together; everything else is a paragraph of its own.
 		if (out.length) out.push(list && previous?.type === block.type ? '\n' : '\n\n')
 		out.push(line)

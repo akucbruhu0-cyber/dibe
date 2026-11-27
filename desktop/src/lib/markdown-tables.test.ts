@@ -83,6 +83,8 @@ describe('table output', () => {
 		expect(markdownToText('לפני\n\n| שם | ציון |\n|---|---|\n| דנה | 90 |\n\nאחרי')).toBe('לפני\n\n• שם: דנה\n  • ציון: 90\n\nאחרי')
 		expect(markdownToText('| | A | B |\n|-|-|-|\n| | 3 | 4 |')).toBe('• A: 3\n  • B: 4')
 		expect(markdownToText('| a | b |\n|---|---|')).toBe('a · b')
+		// A table with nothing to say leaves no gap behind.
+		expect(markdownToText('a\n\n| x |\n|---|\n|  |\n\nb')).toBe('a\n\nb')
 	})
 
 	it('writes a real HTML table, directed by its own text', () => {

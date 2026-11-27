@@ -37,7 +37,7 @@ function options(direction: 'rtl' | 'ltr'): TranscriptExportOptions {
 	}
 }
 
-async function renderPdf(segments: Segment[], direction: 'rtl' | 'ltr', summary = '') {
+async function renderPdf(segments: Segment[], direction: 'rtl' | 'ltr', summary = '', overrides: Partial<TranscriptExportOptions> = {}) {
 	const { Font, renderToBuffer } = await import('@react-pdf/renderer')
 	Font.register({
 		family: PDF_FONT,
@@ -49,7 +49,7 @@ async function renderPdf(segments: Segment[], direction: 'rtl' | 'ltr', summary 
 	const document = createElement(TranscriptDocument, {
 		segments,
 		summary,
-		options: { ...options(direction), content: summary ? 'both' : 'transcript' },
+		options: { ...options(direction), content: summary ? 'both' : 'transcript', ...overrides },
 		labels: { transcript: 'Transcript', summary: 'Summary' },
 	}) as Parameters<typeof renderToBuffer>[0]
 	return renderToBuffer(document)
@@ -140,6 +140,51 @@ describe('transcript pdf', () => {
 
 		expect(text).not.toContain('|')
 		for (const label of [...header, 'שורה0', 'שורה39', '90%']) expect(text, label).toContain(label)
+	}, 30_000)
+
+	// Where a page breaks depends on what is above the table, so several starting points are tried.
+	it('repeats a long table’s header on each of its pages, and never cuts a row in two', async () => {
+		const rows = Array.from({ length: 70 }, (_, r) => `| שורה ${r + 100} | ${r + 500} |`)
+		const table = ['| טבלה ראשונה | ציון |', '|---|---|', ...rows].join('\n')
+		const after = Array.from({ length: 50 }, (_, i) => `אחרי הטבלה ${i}.`).join('\n\n')
+		const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+		for (const lead of [1, 2, 4]) {
+			const before = Array.from({ length: lead }, () => 'פתיחה.').join('\n\n')
+			// The summary alone, without a title: these are the offsets at which the break used to cut a row.
+			const pdf = await renderPdf(HEBREW, 'rtl', `${before}\n\n${table}\n\n${after}`, { content: 'summary', title: '' })
+			const document = await pdfjs.getDocument({ data: new Uint8Array(pdf) }).promise
+			const items: { text: string; page: number; y: number }[] = []
+			for (let page = 1; page <= document.numPages; page++) {
+				for (const item of (await (await document.getPage(page)).getTextContent()).items) {
+					if ('str' in item && item.str.trim()) items.push({ text: item.str, page, y: Math.round(item.transform[5]) })
+				}
+			}
+
+			const tablePages = new Set<number>()
+			for (let r = 0; r < rows.length; r++) {
+				const names = items.filter((item) => item.text.includes(String(r + 100)))
+				const values = items.filter((item) => item.text === String(r + 500))
+				expect([names.length, values.length], `lead ${lead}: row ${r} appears once`).toEqual([1, 1])
+				expect([names[0].page, names[0].y], `lead ${lead}: row ${r} is whole`).toEqual([values[0].page, values[0].y])
+				tablePages.add(values[0].page)
+			}
+			expect(tablePages.size).toBeGreaterThan(1)
+			const headerPages = new Set(items.filter((item) => item.text.includes('ציון')).map((item) => item.page))
+			expect([...headerPages], `lead ${lead}: a header on every page of the table, and no other`).toEqual([...tablePages])
+		}
+	}, 120_000)
+
+	it('turns the page sideways for a wide table, and only for one', async () => {
+		const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+		const landscape = async (columns: number) => {
+			const summary = `|${' א |'.repeat(columns)}\n|${'---|'.repeat(columns)}\n|${' ב |'.repeat(columns)}`
+			const document = await pdfjs.getDocument({ data: new Uint8Array(await renderPdf(HEBREW, 'rtl', summary)) }).promise
+			const [, , width, height] = (await document.getPage(1)).view
+			return width > height
+		}
+
+		expect(await landscape(10)).toBe(true)
+		expect(await landscape(5)).toBe(false)
 	}, 30_000)
 
 	it('keeps the fonts embedded, so the text is real rather than an image', async () => {

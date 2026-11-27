@@ -292,6 +292,25 @@ html.dictation-indicator-window #root {
 		border-color: var(--border);
 	}
 
+/* Find in page. Greens, never the signal colours (spark, glow, live). Literal colours: not every
+   engine resolves custom properties inside ::highlight(). */
+::highlight(dibe-find) {
+	background-color: #b9e2c4;
+	color: #0f2418;
+}
+::highlight(dibe-find-active) {
+	background-color: #1e6a2e;
+	color: #f5faf6;
+}
+.dark ::highlight(dibe-find) {
+	background-color: #2f5d40;
+	color: #e6f3e9;
+}
+.dark ::highlight(dibe-find-active) {
+	background-color: #8fd9a2;
+	color: #0c1710;
+}
+
 /* A table the model wrote. Quiet: a mint header in a rounded frame, hairlines, no shadow. Cells are
    never justified (columns are too narrow for it), and a wide table scrolls inside its own frame. */
 .md-table {
@@ -313,6 +332,13 @@ html.dictation-indicator-window #root {
 	padding: 0.5em 0.8em;
 	text-align: start;
 	vertical-align: top;
+}
+/* Every cell lines up on the table's own starting side, whatever direction its text inside reads. */
+.md-table[dir='rtl'] :is(th, td) > div {
+	text-align: right;
+}
+.md-table[dir='ltr'] :is(th, td) > div {
+	text-align: left;
 }
 .md-table th {
 	background: var(--mint);

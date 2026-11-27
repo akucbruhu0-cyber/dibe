@@ -50,6 +50,22 @@ describe('toDocx', () => {
 		expect(xml).not.toContain('|')
 	})
 
+	const wide = (columns: number) => `|${' א |'.repeat(columns)}\n|${'---|'.repeat(columns)}\n|${' ב |'.repeat(columns)}`
+
+	it('turns the page sideways for a wide table, and only for one', async () => {
+		expect(await documentXml(wide(10))).toContain('w:orient="landscape"')
+		expect(await documentXml(wide(5))).not.toContain('w:orient="landscape"')
+	})
+
+	it('keeps every row and column of a large table', async () => {
+		const rows = Array.from({ length: 60 }, (_, r) => `| ${Array.from({ length: 12 }, (_, c) => `c${r}x${c}`).join(' | ')} |`)
+		const xml = await documentXml([`|${' כ |'.repeat(12)}`, `|${'---|'.repeat(12)}`, ...rows].join('\n'))
+
+		expect(xml.match(/<w:tr[ >]/g)).toHaveLength(61)
+		expect(xml.match(/<w:tc>/g)).toHaveLength(61 * 12)
+		expect(xml).toContain('c59x11')
+	})
+
 	it('leaves an English table left to right inside a Hebrew document', async () => {
 		const xml = await documentXml('| Option | Idea |\n|---|---|\n| A | B |')
 

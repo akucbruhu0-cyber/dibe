@@ -235,7 +235,8 @@ export function visualDirection(visual: Visual): 'rtl' | 'ltr' | null {
 }
 
 /** Added to every summary request, so a prompt the user saved long ago gets tables too. */
-export const TABLE_RULE = 'When the content compares two or more items across the same attributes, present that comparison as a Markdown table; otherwise do not use tables.'
+export const TABLE_RULE =
+	'When the content compares two or more items across the same attributes, present that comparison as a Markdown table; otherwise do not use tables. A table includes every item and attribute that was discussed, with as many rows and columns as that takes; never shorten it to keep it small.'
 
 /** Presets whose output is not a summary get no visuals. */
 export const visualsApply = (prompt: string) => !/^[\s\S]{0,200}\bTranslate this transcript\b/.test(prompt)

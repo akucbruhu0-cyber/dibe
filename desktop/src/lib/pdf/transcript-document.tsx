@@ -1,5 +1,5 @@
 import { Document, Page, StyleSheet, Text, View } from '@react-pdf/renderer'
-import { columnWeights, parseMarkdown, tableDirection, type Run, type TableBlock } from '~/lib/markdown-blocks'
+import { columnWeights, hasWideTable, parseMarkdown, tableDirection, type Run, type TableBlock } from '~/lib/markdown-blocks'
 import { markedVisual, withVisualMarks, type Visual } from '~/lib/visuals'
 import { PdfVisual } from './pdf-visual'
 import type { Segment } from '~/lib/transcript'
@@ -119,14 +119,17 @@ function PdfTable({ table, ink, fallback }: { table: TableBlock; ink: Palette; f
 		<View
 			key={key}
 			wrap={false}
-			// The header moves on with its first rows rather than ending a page alone.
+			// The header repeats on every page the table reaches, and never ends a page alone.
+			fixed={header}
 			minPresenceAhead={header ? 48 : undefined}
 			style={[
 				{ flexDirection: direction === 'rtl' ? 'row-reverse' : 'row' },
 				header ? { backgroundColor: ink.tableHead } : { borderTopWidth: 0.75, borderTopColor: ink.line },
 			]}>
 			{cells.map((runs, c) => (
-				<View key={c} style={{ flex: weights[c], paddingHorizontal: 6, paddingVertical: 5 }}>
+				// The cells too: beside a repeating header, react-pdf cuts a row in two at a page break
+				// unless each of its cells is also unbreakable.
+				<View key={c} wrap={false} style={{ flex: weights[c], paddingHorizontal: 6, paddingVertical: 5 }}>
 					<Text style={[cell, header ? { fontWeight: 700 } : {}]}>
 						<RunsText runs={runs} direction={direction} />
 					</Text>
@@ -228,10 +231,12 @@ export function TranscriptDocument({ segments, summary, options, labels }: Trans
 	const showTranscript = includesTranscript(options.content)
 	const showSummary = includesSummary(options.content) && Boolean(summary.trim())
 	const thread = exportedThread(options)
+	// The whole document turns: react-pdf sets orientation per page element, not per table.
+	const wide = hasWideTable([showSummary ? summary : '', ...thread.map((entry) => entry.answer)])
 
 	return (
 		<Document title={title || 'Transcript'}>
-			<Page size="A4" style={styles.page}>
+			<Page size="A4" orientation={wide ? 'landscape' : 'portrait'} style={styles.page}>
 				{title && <Text style={styles.title}>{plain(title)}</Text>}
 				{title && <View style={styles.titleRule} />}
 
