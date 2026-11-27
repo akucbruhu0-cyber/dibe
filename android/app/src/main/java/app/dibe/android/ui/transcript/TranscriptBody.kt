@@ -41,9 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -58,6 +56,7 @@ import app.dibe.android.ui.components.ClockFamily
 import app.dibe.android.ui.components.LocalReducedMotion
 import app.dibe.android.ui.components.formatClock
 import app.dibe.android.ui.theme.DibeTheme
+import app.dibe.android.ui.theme.LocalDibeColors
 import java.time.Instant
 
 /**
@@ -90,16 +89,15 @@ internal fun TranscriptBody(
             if (now.playing || now.positionMs > 0) activeSegment(segments, now.positionMs / 10) else -1
         }
     }
-    val bySegment = remember(matches) { matches.withIndex().groupBy { it.value.segment } }
+    val findColors = LocalDibeColors.current
+    val highlights = remember(matches, currentMatch, findColors) { FindHighlights(matches, currentMatch, findColors) }
     val colors = MaterialTheme.colorScheme
-    // Search marks are structure, not signal: mint for every match, forest for the current one.
-    val matchStyle = SpanStyle(background = colors.primaryContainer)
-    val currentStyle = SpanStyle(background = colors.primary, color = colors.onPrimary)
     val tapLabel = stringResource(if (player != null) R.string.transcript_play_from_here else R.string.transcript_edit_line)
     val editLabel = stringResource(R.string.transcript_edit_line)
 
     LaunchedEffect(active) {
-        if (active < 0 || playerState?.value?.playing != true || listState.isScrollInProgress) return@LaunchedEffect
+        // A match on screen is what is being read: playback does not pull away from it.
+        if (matches.isNotEmpty() || active < 0 || playerState?.value?.playing != true || listState.isScrollInProgress) return@LaunchedEffect
         val index = active + 1
         val layout = listState.layoutInfo
         val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
@@ -137,7 +135,7 @@ internal fun TranscriptBody(
                     SegmentRow(
                         segment = segment,
                         speaker = segment.speaker?.let { speakerName(it, speakerLabel, record.speakerNames) },
-                        text = highlighted(segment.text.trim(), bySegment[index], currentMatch, matchStyle, currentStyle),
+                        text = highlights.mark(AnnotatedString(segment.text.trim()), index),
                         active = index == active,
                         tapLabel = tapLabel,
                         editLabel = editLabel,
@@ -147,20 +145,6 @@ internal fun TranscriptBody(
                 }
             }
         }
-    }
-}
-
-private fun highlighted(
-    text: String,
-    matches: List<IndexedValue<Match>>?,
-    current: Int,
-    match: SpanStyle,
-    currentMatch: SpanStyle,
-): AnnotatedString {
-    if (matches.isNullOrEmpty()) return AnnotatedString(text)
-    return buildAnnotatedString {
-        append(text)
-        matches.forEach { (index, found) -> addStyle(if (index == current) currentMatch else match, found.start, found.end) }
     }
 }
 

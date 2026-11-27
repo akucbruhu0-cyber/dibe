@@ -74,6 +74,11 @@ data class DibeColors(
     val liveWord: List<Color>,
     val live: Color,
     val spark: Color,
+    /** Find in the text: greens only. Every match, and deeper the current one. */
+    val find: Color,
+    val onFind: Color,
+    val findActive: Color,
+    val onFindActive: Color,
 )
 
 val LightDibeColors = DibeColors(
@@ -92,6 +97,10 @@ val LightDibeColors = DibeColors(
     liveWord = listOf(Brand.Glow[2], Brand.Glow[1], Brand.Glow[0]),
     live = Brand.Live,
     spark = Brand.Spark,
+    find = Color(0xFFB9E2C4),
+    onFind = Light.Ink,
+    findActive = Light.Forest,
+    onFindActive = Light.Paper,
 )
 
 val DarkDibeColors = DibeColors(
@@ -110,6 +119,10 @@ val DarkDibeColors = DibeColors(
     liveWord = listOf(Brand.Glow[2], Brand.Glow[1], Brand.Glow[0]),
     live = Brand.LiveDark,
     spark = Brand.Spark,
+    find = Color(0xFF2F5D40),
+    onFind = Dark.Ink,
+    findActive = Dark.Forest,
+    onFindActive = Dark.Paper,
 )
 
 val LocalDibeColors = staticCompositionLocalOf { LightDibeColors }

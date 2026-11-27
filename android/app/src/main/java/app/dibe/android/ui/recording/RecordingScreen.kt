@@ -2,10 +2,13 @@ package app.dibe.android.ui.recording
 
 import app.dibe.android.ui.components.pastelBorder
 import app.dibe.android.ui.components.pastelButtonColors
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
@@ -75,6 +79,9 @@ import app.dibe.android.ui.components.softShadow
 import app.dibe.android.ui.components.message
 import app.dibe.android.ui.theme.LocalDibeColors
 import app.dibe.android.ui.theme.DibeTheme
+import app.dibe.android.ui.transcript.FindShortcut
+import app.dibe.android.ui.transcript.FindTopBar
+import app.dibe.android.ui.transcript.rememberFindState
 
 /**
  * The live recording. Leaving it keeps the recording going (the bubble follows the user around);
@@ -118,14 +125,23 @@ private fun RecordingContent(
     val finishing = state.phase == RecordingPhase.FINISHING
     val running = state.phase == RecordingPhase.RECORDING || paused
     val failed = state.phase == RecordingPhase.IDLE && state.error != null
+    val find = rememberFindState()
+    val searching = find.open && !failed
+    val matches = rememberLiveMatches(state.finals, state.partial, find.needle)
+    BackHandler(enabled = searching, onBack = find::hide)
+    FindShortcut { if (!failed) find.show() }
 
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
+            if (searching) FindTopBar(find, matches.size)
+            else TopAppBar(
                 title = { StatusLine(state.phase) },
                 navigationIcon = {
                     IconButton(onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.rec_back)) }
+                },
+                actions = {
+                    if (!failed) IconButton(find::show) { Icon(Icons.Outlined.Search, stringResource(R.string.transcript_search)) }
                 },
                 colors = shellBarColors(),
             )
@@ -183,7 +199,8 @@ private fun RecordingContent(
             }
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        // While searching the keyboard is up: a match must not be shown behind it.
+        Column(Modifier.fillMaxSize().padding(padding).then(if (searching) Modifier.consumeWindowInsets(padding).imePadding() else Modifier)) {
             // Held to both edges: the running clock at the start, the live sound at the end.
             Row(
                 Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 20.dp).alpha(if (paused) 0.5f else 1f),
@@ -221,7 +238,10 @@ private fun RecordingContent(
                     active = state.phase == RecordingPhase.RECORDING,
                     fill = MaterialTheme.colorScheme.surface,
                 ) {
-                    LiveTranscript(state.finals, state.partial, empty, Modifier.fillMaxSize().clip(MaterialTheme.shapes.large))
+                    LiveTranscript(
+                        state.finals, state.partial, empty, Modifier.fillMaxSize().clip(MaterialTheme.shapes.large),
+                        matches, find.cursor,
+                    )
                 }
             }
         }

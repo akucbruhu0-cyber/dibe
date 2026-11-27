@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -57,7 +56,7 @@ internal fun fitColumns(oneLine: List<Int>, longestWord: List<Int>, viewport: In
 
 /** A Markdown table, in its own direction. A wide one scrolls inside its frame; the page never does. */
 @Composable
-internal fun TableView(table: MdBlock.Table, modifier: Modifier = Modifier) {
+internal fun TableView(table: MdBlock.Table, modifier: Modifier = Modifier, find: FindHighlights? = null, firstText: Int = 0) {
     val direction = table.rtl?.let { if (it) LayoutDirection.Rtl else LayoutDirection.Ltr } ?: LocalLayoutDirection.current
     val colors = MaterialTheme.colorScheme
     val line = colors.outlineVariant
@@ -72,8 +71,8 @@ internal fun TableView(table: MdBlock.Table, modifier: Modifier = Modifier) {
                 content = {
                     all.forEachIndexed { r, row ->
                         row.forEachIndexed { c, cell ->
-                            Text(
-                                cell,
+                            FindText(
+                                cell, firstText + r * columns + c, find,
                                 Modifier
                                     .semantics { collectionItemInfo = CollectionItemInfo(r, 1, c, 1) }
                                     .drawBehind {

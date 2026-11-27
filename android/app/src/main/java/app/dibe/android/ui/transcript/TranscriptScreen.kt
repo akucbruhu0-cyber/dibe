@@ -11,17 +11,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AudioFile
@@ -29,8 +25,6 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
@@ -52,7 +46,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,17 +55,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,6 +80,7 @@ import app.dibe.android.ui.library.ConfirmDialog
 import app.dibe.android.ui.library.EmptyState
 import app.dibe.android.ui.library.TextInputDialog
 import app.dibe.android.ui.settings.AiSetupSheet
+import app.dibe.android.ui.theme.LocalDibeColors
 import kotlinx.coroutines.launch
 
 private enum class Pane { TRANSCRIPT, SUMMARY }
@@ -134,9 +122,7 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
     val saveAudioLauncher = rememberLauncherForActivityResult(CreateExportDocument()) { uri -> uri?.let(vm::saveAudioTo) }
 
     var pane by rememberSaveable { mutableStateOf(Pane.TRANSCRIPT) }
-    var searching by rememberSaveable { mutableStateOf(false) }
-    val query = rememberTextFieldState()
-    var currentMatch by rememberSaveable { mutableIntStateOf(0) }
+    val find = rememberFindState()
     var menu by remember { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
@@ -146,18 +132,30 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
     val listState = rememberLazyListState()
 
     val record = state.record
-    val texts = remember(record?.segments) { record?.segments.orEmpty().map { it.text.trim() } }
-    val needle = query.text.toString()
-    val matches = remember(texts, needle) { findMatches(texts, needle) }
-    LaunchedEffect(matches) { currentMatch = 0 }
-    LaunchedEffect(currentMatch, matches) {
-        matches.getOrNull(currentMatch)?.let { listState.animateScrollToItem(it.segment + 1) }
+    val searchable = record != null &&
+        if (pane == Pane.TRANSCRIPT) record.segments.isNotEmpty() else record.summary != null || !record.thread.isNullOrEmpty()
+    // What the open pane shows, in reading order: a match's segment is a text's place in this list.
+    val texts = remember(find.open, pane, record?.segments, record?.summary, record?.thread) {
+        when {
+            !find.open -> emptyList()
+            pane == Pane.TRANSCRIPT -> record?.segments.orEmpty().map { it.text.trim() }
+            else -> summaryTexts(record?.summary, record?.thread.orEmpty())
+        }
     }
-    val closeSearch = {
-        searching = false
-        query.clearText()
+    val matches = remember(texts, find.needle) { findMatches(texts, find.needle) }
+    val currentMatch = find.cursor.current(matches.size)
+    // The summary's match to bring into view; the text that holds it does, then clears it.
+    var reveal by remember { mutableStateOf<Reveal?>(null) }
+    LaunchedEffect(find.cursor.moves) {
+        val match = find.cursor.takeTarget(matches.size)?.let(matches::get)
+        if (pane == Pane.SUMMARY) reveal = match?.let(::Reveal) else if (match != null) listState.animateScrollToItem(match.segment + 1)
     }
-    BackHandler(enabled = searching, onBack = closeSearch)
+    val findColors = LocalDibeColors.current
+    val summaryFind = remember(find.open, matches, currentMatch, reveal, findColors) {
+        if (find.open) FindHighlights(matches, currentMatch, findColors, reveal) { reveal = null } else null
+    }
+    BackHandler(enabled = find.open, onBack = find::hide)
+    FindShortcut { if (searchable) find.show() }
 
     val speakerLabel = stringResource(R.string.transcript_speaker)
     val copiedLabel = stringResource(R.string.lib_copied)
@@ -177,19 +175,16 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
         containerColor = Color.Transparent,
         topBar = {
             Column {
-                TopAppBar(
+                if (find.open) FindTopBar(find, matches.size)
+                else TopAppBar(
                     colors = shellBarColors(),
                     navigationIcon = {
-                        IconButton(onClick = if (searching) closeSearch else onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = stringResource(if (searching) R.string.transcript_close_search else R.string.lib_back),
-                            )
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.lib_back))
                         }
                     },
                     title = {
-                        if (searching) SearchInput(query, onNext = { if (matches.isNotEmpty()) currentMatch = (currentMatch + 1) % matches.size })
-                        else if (record != null) {
+                        if (record != null) {
                             Text(
                                 record.name,
                                 Modifier.clickable(onClickLabel = stringResource(R.string.lib_rename)) { if (vm.canModify()) renaming = true },
@@ -200,17 +195,9 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
                         }
                     },
                     actions = {
-                        if (searching) {
-                            MatchCounter(matches.size, currentMatch, needle.isNotBlank())
-                            IconButton(onClick = { currentMatch = (currentMatch - 1 + matches.size) % matches.size }, enabled = matches.isNotEmpty()) {
-                                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = stringResource(R.string.transcript_previous_match))
-                            }
-                            IconButton(onClick = { currentMatch = (currentMatch + 1) % matches.size }, enabled = matches.isNotEmpty()) {
-                                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = stringResource(R.string.transcript_next_match))
-                            }
-                        } else if (record != null) {
-                            if (pane == Pane.TRANSCRIPT && record.segments.isNotEmpty()) {
-                                IconButton(onClick = { searching = true }) {
+                        if (record != null) {
+                            if (searchable) {
+                                IconButton(onClick = find::show) {
                                     Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.transcript_search))
                                 }
                             }
@@ -259,7 +246,7 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
                         }
                     },
                 )
-                if (record != null && !searching) {
+                if (record != null && !find.open) {
                     PillSegmented(
                         options = Pane.entries,
                         selected = pane,
@@ -287,6 +274,8 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
         // The page itself: one white sheet floating on the shell, under the bar and the tabs.
         val body = Modifier
             .padding(padding)
+            // While searching the keyboard is up: a match must not be shown behind it.
+            .then(if (find.open) Modifier.consumeWindowInsets(padding).imePadding() else Modifier)
             .padding(start = 8.dp, end = 8.dp, top = 6.dp)
             .softShadow(SheetShape)
             .clip(SheetShape)
@@ -303,7 +292,7 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
                 record = record,
                 rtl = state.rtl,
                 listState = listState,
-                matches = if (searching) matches else emptyList(),
+                matches = matches,
                 currentMatch = currentMatch,
                 player = state.player,
                 onTap = { index ->
@@ -328,6 +317,7 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
                 onCopy = ::copy,
                 onShare = ::shareText,
                 modifier = body,
+                find = summaryFind,
             )
         }
     }
@@ -391,39 +381,3 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
 }
 
 private val SheetShape = RoundedCornerShape(20.dp)
-
-@Composable
-private fun SearchInput(state: TextFieldState, onNext: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    val placeholder = stringResource(R.string.transcript_search_placeholder)
-    BasicTextField(
-        state = state,
-        modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = placeholder },
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface, textDirection = TextDirection.Content),
-        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-        lineLimits = TextFieldLineLimits.SingleLine,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        onKeyboardAction = { onNext() },
-        decorator = { field ->
-            Box(contentAlignment = Alignment.CenterStart) {
-                if (state.text.isEmpty()) {
-                    Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                field()
-            }
-        },
-    )
-    LaunchedEffect(Unit) { focus.requestFocus() }
-}
-
-@Composable
-private fun MatchCounter(count: Int, current: Int, active: Boolean) {
-    if (!active) return
-    val label = if (count == 0) stringResource(R.string.transcript_no_matches) else stringResource(R.string.transcript_match_of, current + 1, count)
-    Text(
-        if (count == 0) "0/0" else "${current + 1}/$count",
-        Modifier.semantics { contentDescription = label },
-        style = MaterialTheme.typography.labelMedium,
-        color = if (count == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}

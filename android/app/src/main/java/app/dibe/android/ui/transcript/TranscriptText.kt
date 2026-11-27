@@ -7,16 +7,47 @@ import app.dibe.android.export.markdownToText
 
 data class Match(val segment: Int, val start: Int, val end: Int)
 
-/** Every case-insensitive occurrence of [query] (trimmed) in [texts], in reading order. */
+// The matching rules are the desktop's (desktop/src/lib/find.ts): keep them in step.
+
+/** Vowel points and cantillation, ignored because Hebrew is typed without them; the maqaf and other punctuation among them stay. */
+private fun isPoint(c: Char) =
+    c in '\u0591'..'\u05BD' || c == '\u05BF' || c == '\u05C1' || c == '\u05C2' || c == '\u05C4' || c == '\u05C5' || c == '\u05C7'
+
+/** Hebrew and curly quote marks as the keyboard's, and the maqaf as a hyphen. */
+private fun asTyped(c: Char) = when (c) {
+    '\u05F4', '\u201C', '\u201D' -> '"'
+    '\u05F3', '\u2018', '\u2019' -> '\''
+    '\u05BE' -> '-'
+    else -> c
+}
+
+/** [text] as it is compared, and where each of its characters sat in the original, then one past the end. */
+private fun fold(text: String): Pair<String, IntArray> {
+    val value = StringBuilder(text.length)
+    val at = IntArray(text.length * 2 + 1) // one capital, the dotted I, lowercases to two characters
+    text.forEachIndexed { index, c ->
+        if (isPoint(c)) return@forEachIndexed
+        for (folded in asTyped(c).lowercase()) {
+            at[value.length] = index
+            value.append(folded)
+        }
+    }
+    // So a match's end also takes in the points that follow its last letter.
+    at[value.length] = text.length
+    return value.toString() to at
+}
+
+/** Every occurrence of [query] in [texts], without overlap, in reading order; the offsets are the original text's. */
 fun findMatches(texts: List<String>, query: String): List<Match> {
-    val needle = query.trim()
+    val needle = fold(query).first
     if (needle.isEmpty()) return emptyList()
     val matches = mutableListOf<Match>()
     texts.forEachIndexed { index, text ->
-        var from = text.indexOf(needle, ignoreCase = true)
+        val (value, at) = fold(text)
+        var from = value.indexOf(needle)
         while (from >= 0) {
-            matches += Match(index, from, from + needle.length)
-            from = text.indexOf(needle, from + needle.length, ignoreCase = true)
+            matches += Match(index, at[from], at[from + needle.length])
+            from = value.indexOf(needle, from + needle.length)
         }
     }
     return matches

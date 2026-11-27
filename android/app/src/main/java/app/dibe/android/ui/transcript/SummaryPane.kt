@@ -73,6 +73,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.tooling.preview.Preview
@@ -108,6 +109,8 @@ internal fun SummaryPane(
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Set while find is open: it searched [summaryTexts] of this record. */
+    find: FindHighlights? = null,
 ) {
     val record = state.record ?: return
     val scroll = rememberScrollState()
@@ -115,9 +118,13 @@ internal fun SummaryPane(
     val thread = record.thread.orEmpty()
     val canSummarize = state.aiReady && record.segments.isNotEmpty()
 
-    // Follow the conversation the way a chat does: the newest answer comes into view.
+    // Follow the conversation the way a chat does: the newest answer comes into view, unless a search holds the reader.
     LaunchedEffect(thread.size, state.asking) {
-        if (state.asking != null || thread.isNotEmpty()) scroll.animateScrollTo(scroll.maxValue)
+        if (find == null && (state.asking != null || thread.isNotEmpty())) scroll.animateScrollTo(scroll.maxValue)
+    }
+    // Where each question sits among the pane's texts: after the summary and the exchanges before it.
+    val questionAt = remember(record.summary, thread) {
+        thread.runningFold(markdownTexts(record.summary.orEmpty()).size) { at, entry -> at + 1 + markdownTexts(entry.answer).size }
     }
 
     Box(modifier.fillMaxSize().bottomFade().verticalScroll(scroll), contentAlignment = Alignment.TopCenter) {
@@ -157,7 +164,7 @@ internal fun SummaryPane(
                         }
                         if (summary != null) {
                             SectionLabel(stringResource(R.string.summary_title))
-                            SelectionContainer { MarkdownText(summary) }
+                            SelectionContainer { MarkdownText(summary, find = find) }
                         }
                         if (state.visualizing) VisualSkeleton()
                     }
@@ -190,8 +197,8 @@ internal fun SummaryPane(
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 SectionLabel(stringResource(R.string.summary_questions))
                 thread.forEachIndexed { index, entry ->
-                    QuestionBubble(entry.question) { actions.removeQuestion(index) }
-                    SelectionContainer { MarkdownText(entry.answer, Modifier.padding(start = 4.dp)) }
+                    QuestionBubble(entry.question, find, questionAt[index]) { actions.removeQuestion(index) }
+                    SelectionContainer { MarkdownText(entry.answer, Modifier.padding(start = 4.dp), find, questionAt[index] + 1) }
                 }
                 state.asking?.let { question ->
                     QuestionBubble(question, onRemove = null)
@@ -278,10 +285,10 @@ private fun PresetPicker(selected: String, hasCustom: Boolean, onSelect: (String
 }
 
 @Composable
-private fun QuestionBubble(question: String, onRemove: (() -> Unit)?) {
+private fun QuestionBubble(question: String, find: FindHighlights? = null, segment: Int = 0, onRemove: (() -> Unit)?) {
     Row(verticalAlignment = Alignment.Top) {
-        Text(
-            question,
+        FindText(
+            AnnotatedString(question), segment, find,
             Modifier
                 .weight(1f)
                 .clip(MaterialTheme.shapes.large)
