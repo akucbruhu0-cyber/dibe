@@ -472,6 +472,8 @@
 	"newTranscription": "New transcription",
 	"recents": "Recents",
 	"noRecentTranscripts": "Transcripts you create appear here",
+	"findPrevious": "Previous match",
+	"findNext": "Next match",
 	"noMatches": "No matches",
 	"searchRecents": "Search recents",
 	"searchTranscript": "Search transcript",

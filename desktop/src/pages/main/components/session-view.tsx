@@ -1,5 +1,6 @@
 import { motion } from 'framer-motion'
 import { useEffect, useState } from 'react'
+import { FindScope, useFindControl } from '~/components/find-bar'
 import { useSession } from '../session'
 import { canEditTranscript, useTranscriptViewOptions, type TranscriptTab } from '../hooks/use-transcript-view'
 import BatchBanner from './batch-banner'
@@ -10,7 +11,7 @@ import TranscriptView from './transcript-view'
 
 export default function SessionView() {
 	const { queue, summaries } = useSession()
-	const [query, setQuery] = useState('')
+	const find = useFindControl()
 	const [tab, setTab] = useState<TranscriptTab>('transcript')
 	const [editing, setEditing] = useState(false)
 	const options = useTranscriptViewOptions()
@@ -18,10 +19,10 @@ export default function SessionView() {
 	const selected = queue.selectedJob
 
 	useEffect(() => {
-		setQuery('')
+		find.hide()
 		setTab('transcript')
 		setEditing(false)
-	}, [queue.selectedId])
+	}, [queue.selectedId, find.hide])
 
 	// A summary that starts, by hand or on its own, opens its tab once so the text is seen arriving.
 	useEffect(() => {
@@ -46,23 +47,21 @@ export default function SessionView() {
 				<BatchBanner />
 				<TranscriptToolbar
 					job={selected}
-					query={query}
-					setQuery={setQuery}
+					onFind={find.show}
 					options={options}
 					tab={tab}
 					setTab={setTab}
 					editing={editing}
 					setEditing={setEditing}
 				/>
-				{/* A search reads the matching lines, so it shows them even while editing. */}
-				<div className="min-h-0 flex-1">
+				<FindScope control={find} className="min-h-0 flex-1">
 					{selected &&
-						(editing && !query && tab === 'transcript' && canEditTranscript(selected) ? (
+						(editing && tab === 'transcript' && canEditTranscript(selected) ? (
 							<TranscriptDocument key={selected.id} job={selected} options={options} />
 						) : (
-							<TranscriptView job={selected} query={query} options={options} tab={tab} />
+							<TranscriptView job={selected} options={options} tab={tab} />
 						))}
-				</div>
+				</FindScope>
 			</div>
 		</motion.div>
 	)

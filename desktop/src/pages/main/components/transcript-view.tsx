@@ -11,6 +11,7 @@ import { usePreferenceProvider } from '~/providers/preference'
 import { useSession } from '../session'
 import type { Job } from '../hooks/use-transcribe-queue'
 import { canEditTranscript, textSizeClass, type TranscriptTab, type TranscriptViewOptions } from '../hooks/use-transcript-view'
+import { useFindSource, type FindSource } from '~/components/find-bar'
 import { PLAYER_SEEK_EVENT, PLAYER_TOGGLE_EVENT, PLAYER_TIME_EVENT, type PlayerTimeDetail } from './player-bar'
 import { ProjectNameEditor } from './project-name-editor'
 import QuietRow from './quiet-row'
@@ -34,24 +35,6 @@ type CaretIntent = { start: number; end: number } | 'start' | 'end'
 interface EditTarget {
 	index: number
 	caret: CaretIntent
-}
-
-function Highlight({ text, query }: { text: string; query: string }) {
-	if (!query) return <>{text}</>
-	const parts = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'))
-	return (
-		<>
-			{parts.map((part, index) =>
-				part.toLowerCase() === query.toLowerCase() ? (
-					<mark key={index} className="rounded bg-primary text-foreground">
-						{part}
-					</mark>
-				) : (
-					<span key={index}>{part}</span>
-				),
-			)}
-		</>
-	)
 }
 
 /**
@@ -219,7 +202,6 @@ interface SegmentBlockProps {
 	segment: Segment
 	/** index inside `job.segments` — search filtering means it is not the render index */
 	index: number
-	query: string
 	animate: boolean
 	editable: boolean
 	editing: EditTarget | null
@@ -239,7 +221,6 @@ interface SegmentBlockProps {
 const SegmentBlock = memo(function SegmentBlock({
 	segment,
 	index,
-	query,
 	animate,
 	editable,
 	editing,
@@ -345,6 +326,7 @@ const SegmentBlock = memo(function SegmentBlock({
 				) : (
 					<span
 						ref={textRef}
+						data-find-row={index}
 						role={editable ? 'textbox' : undefined}
 						tabIndex={editable ? 0 : undefined}
 						onClick={editable ? beginEditFromPointer : undefined}
@@ -360,7 +342,7 @@ const SegmentBlock = memo(function SegmentBlock({
 							textSizeClass[options.textSize],
 							editable && 'cursor-text rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
 						)}>
-						<Highlight text={text} query={query} />
+						{text}
 					</span>
 				)}
 			</div>
@@ -370,12 +352,10 @@ const SegmentBlock = memo(function SegmentBlock({
 
 export default function TranscriptView({
 	job,
-	query,
 	options,
 	tab = 'transcript',
 }: {
 	job: Job
-	query: string
 	options: TranscriptViewOptions
 	tab?: TranscriptTab
 }) {
@@ -400,12 +380,7 @@ export default function TranscriptView({
 	followingRef.current = following
 	playingRef.current = playing
 
-	// Filtering keeps the original index so an edit lands on the right segment.
-	const visible = useMemo(() => {
-		const all = job.segments.map((segment, index) => ({ segment, index }))
-		if (!query) return all
-		return all.filter(({ segment }) => segment.text.toLowerCase().includes(query.toLowerCase()))
-	}, [job.segments, query])
+	const visible = useMemo(() => job.segments.map((segment, index) => ({ segment, index })), [job.segments])
 
 	const editingVisibleIndex = useMemo(() => (editing ? visible.findIndex((entry) => entry.index === editing.index) : -1), [editing, visible])
 	const extractRange = useCallback(
@@ -441,19 +416,15 @@ export default function TranscriptView({
 		const observer = new ResizeObserver(update)
 		if (list.parentElement) observer.observe(list.parentElement)
 		return () => observer.disconnect()
-	}, [job.id, job.status, query, visible.length])
+	}, [job.id, job.status, visible.length])
 
-	// Switching file, searching or a new run must never leave an editor open over other text.
+	// Switching file or a new run must never leave an editor open over other text.
 	useEffect(() => {
 		setEditing(null)
 		setActiveIndex(-1)
 		setPlaying(false)
 		setFollowing(true)
 	}, [job.id])
-
-	useEffect(() => {
-		setEditing(null)
-	}, [query])
 
 	useEffect(() => {
 		if (!editable) setEditing(null)
@@ -612,6 +583,23 @@ export default function TranscriptView({
 		[job.segments],
 	)
 
+	// The list is virtualized, so Cmd/Ctrl+F searches the data and asks for the row. Moving to a match
+	// is the reader leaving the live edge: following would scroll away from it.
+	const findSource = useMemo<FindSource | null>(
+		() =>
+			tab === 'transcript'
+				? {
+						lines: job.segments.map((segment) => segment.text),
+						scrollToRow: (row) => {
+							setFollowing(false)
+							rowVirtualizer.scrollToIndex(row, { align: 'center' })
+						},
+					}
+				: null,
+		[job.segments, rowVirtualizer, tab],
+	)
+	useFindSource(findSource)
+
 	const showJump = playing && jumpVisible && !following && activeIndex >= 0 && tab === 'transcript'
 	const canTranscribeSaved =
 		job.hydrated === true && ['done', 'error', 'cancelled'].includes(job.status) && job.segments.length === 0 && Boolean(job.savedPath && job.path)
@@ -631,7 +619,7 @@ export default function TranscriptView({
 
 					{job.status === 'error' && <p className="mb-8 rounded-xl bg-error-surface px-4 py-2.5 text-sm text-foreground">{job.error}</p>}
 
-					{canTranscribeSaved && !query ? (
+					{canTranscribeSaved ? (
 						<div className="flex min-h-[46vh] items-center justify-center py-10">
 							<div
 								dir={interfaceDirection}
@@ -652,7 +640,7 @@ export default function TranscriptView({
 						</div>
 					) : visible.length === 0 ? (
 						<p className="text-sm text-muted-foreground">
-							{query ? m.noMatchingLines() : running ? m.transcriptWillDisplayedShortly() : job.status === 'queued' ? m.loading() : ''}
+							{running ? m.transcriptWillDisplayedShortly() : job.status === 'queued' ? m.loading() : ''}
 						</p>
 					) : null}
 
@@ -669,7 +657,6 @@ export default function TranscriptView({
 									<SegmentBlock
 										segment={segment}
 										index={index}
-										query={query}
 										animate={running}
 										editable={editable}
 										editing={editing?.index === index ? editing : null}

@@ -4,6 +4,7 @@ import * as fs from '@tauri-apps/plugin-fs'
 import { AArrowDown, AArrowUp, ArrowDownToLine, Download, Mic, PauseCircle, TextAlignJustify } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { toast } from 'sonner'
+import { FindScope } from '~/components/find-bar'
 import { Button } from '~/components/ui/button'
 import { Spinner } from '~/components/ui/spinner'
 import { CONFIG_KEYS } from '~/lib/config-keys'
@@ -103,7 +104,9 @@ function useFollow(scrollRef: RefObject<HTMLDivElement | null>, changed: string)
 		scrollToEnd()
 	}, [scrollToEnd])
 
-	return { following, onScroll, jump }
+	const release = useCallback(() => setFollowing(false), [])
+
+	return { following, onScroll, jump, release }
 }
 
 /**
@@ -361,20 +364,23 @@ function Transcript(props: TranscriptProps & { fontSize: number; glowing: boolea
 
 	if (finals.length === 0 && !partial) return null
 
+	// A match being shown is the reader leaving the live edge, so following lets go of it.
 	return (
-		<Scroller scrollRef={scrollRef} follow={follow} glowing={props.glowing}>
-			<div style={{ fontSize: props.fontSize }}>
-				{/* Remounted on a switch of layout: its lines are rebuilt in the other shape. */}
-				<EditableTranscript
-					key={props.asBlock ? 'block' : 'lines'}
-					state={props.state}
-					edits={props.edits}
-					onEdit={props.onEdit}
-					still={props.still}
-					asBlock={props.asBlock}
-				/>
-			</div>
-		</Scroller>
+		<FindScope onReveal={follow.release}>
+			<Scroller scrollRef={scrollRef} follow={follow} glowing={props.glowing}>
+				<div style={{ fontSize: props.fontSize }}>
+					{/* Remounted on a switch of layout: its lines are rebuilt in the other shape. */}
+					<EditableTranscript
+						key={props.asBlock ? 'block' : 'lines'}
+						state={props.state}
+						edits={props.edits}
+						onEdit={props.onEdit}
+						still={props.still}
+						asBlock={props.asBlock}
+					/>
+				</div>
+			</Scroller>
+		</FindScope>
 	)
 }
 

@@ -472,6 +472,8 @@
 	"newTranscription": "תמלול חדש",
 	"recents": "אחרונים",
 	"noRecentTranscripts": "תמלולים שתיצרו יופיעו כאן",
+	"findPrevious": "התוצאה הקודמת",
+	"findNext": "התוצאה הבאה",
 	"noMatches": "אין תוצאות",
 	"searchRecents": "חיפוש באחרונים",
 	"searchTranscript": "חיפוש בתמלול",
