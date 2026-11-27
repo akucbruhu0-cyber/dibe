@@ -2,6 +2,7 @@ package app.dibe.android.ui.transcript
 
 import app.dibe.android.data.Segment
 import app.dibe.android.data.TranscriptRecord
+import app.dibe.android.export.ExportContent
 import app.dibe.android.ui.components.formatClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +36,19 @@ class TranscriptTextTest {
         assertEquals(2, activeSegment(segments, 9_999))
         assertEquals(-1, activeSegment(listOf(Segment(50, 100, "late")), 10))
         assertEquals(-1, activeSegment(emptyList(), 10))
+    }
+
+    @Test
+    fun exportDirection_comesFromTheSummaryWhenOnlyItIsExported() {
+        val english = TranscriptRecord(name = "n", sourcePath = "", createdAt = "", segments = listOf(Segment(0, 1, "hello")))
+        // The Markdown around the words does not decide: neither a link target nor a fence's name.
+        val hebrew = english.copy(summary = "```dibe:flow\nא -> ב\n```\n## סיכום of the talk")
+        assertTrue(exportIsRtl(hebrew, ExportContent.SUMMARY))
+        assertFalse(exportIsRtl(hebrew, ExportContent.BOTH))
+        assertFalse(exportIsRtl(hebrew, ExportContent.TRANSCRIPT))
+        val reversed = english.copy(segments = listOf(Segment(0, 1, "שלום")), summary = "Summary")
+        assertFalse(exportIsRtl(reversed, ExportContent.SUMMARY))
+        assertTrue(exportIsRtl(reversed.copy(summary = "12 %"), ExportContent.SUMMARY))
     }
 
     @Test

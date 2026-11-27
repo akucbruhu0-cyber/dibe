@@ -74,6 +74,32 @@ class DocxWriterTest {
         assertTrue(document.contains("Courier New"))
     }
 
+    private fun tableDocument(summary: String, rtl: Boolean) =
+        DocxWriter.document(record.copy(summary = summary), ExportOptions(ExportFormat.DOCX, content = ExportContent.SUMMARY, rtl = rtl))
+
+    @Test
+    fun aTableIsANativeWordTable() {
+        val document = tableDocument("| שם | R&D <x> |\n|---|---|\n| **דנה** | 90 |\n| | Avi |", rtl = false)
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        factory.newDocumentBuilder().parse(ByteArrayInputStream(document.toByteArray()))
+        // Visually right to left because the table's own text is Hebrew, whatever the document is.
+        assertTrue(document.contains("<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>"))
+        assertEquals(2, Regex("<w:gridCol ").findAll(document).count())
+        assertEquals(3, Regex("<w:tr>").findAll(document).count())
+        assertEquals(6, Regex("<w:tc>").findAll(document).count())
+        assertEquals(3, Regex("<w:cantSplit/>").findAll(document).count())
+        assertEquals(1, Regex("<w:tblHeader/>").findAll(document).count())
+        assertEquals(2, Regex("w:fill=\"CDEBD5\"").findAll(document).count())
+        assertTrue(document.contains(">R&amp;D &lt;x&gt;<"))
+        // A paragraph after the table, so two tables never merge and the body never ends on one.
+        assertTrue(document.contains("</w:tbl><w:p>"))
+        // Each cell reads in its own direction.
+        assertTrue(Regex("<w:p><w:pPr><w:spacing [^>]*/><w:jc w:val=\"left\"/></w:pPr><w:r><w:rPr>(?:(?!</w:r>).)*>Avi<").containsMatchIn(document))
+        assertTrue(Regex("<w:bidi/><w:spacing [^>]*/></w:pPr><w:r><w:rPr><w:b/><w:bCs/>(?:(?!</w:r>).)*<w:rtl/></w:rPr><w:t xml:space=\"preserve\">דנה<").containsMatchIn(document))
+        assertFalse(tableDocument("| a |\n|---|", rtl = true).contains("<w:bidiVisual/>"))
+        assertTrue(tableDocument("| 1 |\n|---|", rtl = true).contains("<w:bidiVisual/>"))
+    }
+
     @Test
     fun transcriptOnlyLeavesTheSummaryOut() {
         val document = parts(ExportOptions(ExportFormat.DOCX, showTimestamps = false, showSpeakers = false)).getValue("word/document.xml")

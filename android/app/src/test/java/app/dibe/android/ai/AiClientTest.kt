@@ -151,7 +151,49 @@ class AiClientTest {
         assertEquals(1024, sent["max_tokens"]!!.jsonPrimitive.int)
         assertEquals("false", sent["stream"]!!.jsonPrimitive.content)
         val prompt = (sent["messages"] as JsonArray)[0].jsonObject.string("content")
-        assertEquals(fillPrompt(AiPresets.prompt("summary"), transcript = "שלום\n", language = "Hebrew", speakers = ""), prompt)
+        assertEquals(
+            fillPrompt("$TABLE_RULE\n\n${AiPresets.prompt("summary")}", transcript = "שלום\n", language = "Hebrew", speakers = ""),
+            prompt,
+        )
+    }
+
+    private val TABLE_RULE = "When the content compares two or more items across the same attributes, present that comparison as a Markdown table; otherwise do not use tables. A table includes every item and attribute that was discussed, with as many rows and columns as that takes; never shorten it to keep it small."
+
+    /** Every prompt a summary of a transcript too long for one request sends. */
+    private suspend fun summaryPrompts(preset: String): List<String> {
+        val requests = mutableListOf<Pair<Map<String, String>, String>>()
+        val base = serve(200, """{"choices":[{"message":{"content":"part"}}]}""", requests)
+        val settings = AiSettings(platform = AiPlatform.OPENAI, openaiBaseUrl = base, openaiApiKey = "k", contextTokens = 4096, preset = preset)
+        val record = TranscriptRecord(name = "n", sourcePath = "", createdAt = "", segments = List(300) { Segment(0, 1, "x".repeat(40)) })
+        AiClient().summarize(record, settings, "Hebrew")
+        server?.stop(0)
+        server = null
+        return requests.map { (Json.parseToJsonElement(it.second).jsonObject["messages"] as JsonArray)[0].jsonObject.string("content") }
+    }
+
+    @Test
+    fun tableRuleLeadsEveryChunkAndTheFinalRequest_butNeverATranslation() = runTest {
+        val summary = summaryPrompts("summary")
+        assertTrue(summary.size > 2)
+        assertTrue(summary.all { it.startsWith("$TABLE_RULE\n\n${AiPresets.prompt("summary").take(60)}") })
+        val translation = summaryPrompts("translate")
+        assertTrue(translation.size > 2)
+        assertTrue(translation.none { TABLE_RULE in it })
+        assertTrue(AiPresets.summary.values.none { TABLE_RULE in it })
+    }
+
+    @Test
+    fun visualPromptsLeaveComparisonsToTables() {
+        assertTrue(
+            "- a choice the listener faces, with its outcomes: tree\nComparisons belong in the summary's tables, so never draw one.\n\nPut each visual" in VisualPass.PROMPT,
+        )
+        assertTrue("compare" !in VisualPass.PROMPT && "comparison, for" !in VisualPass.PROMPT)
+        assertEquals(
+            "When a visual would make the answer clearer (numbers said in the recording, a process, an order of events, a choice), " +
+                "add it as a fenced block in one of these formats, with its text in {language}. For items compared side by side, use a Markdown table.",
+            VisualPass.ASK.substringBefore("\n\n"),
+        )
+        assertTrue("dibe:tree" in VisualPass.ASK && "dibe:compare" !in VisualPass.ASK && "after:" !in VisualPass.ASK)
     }
 
     @Test

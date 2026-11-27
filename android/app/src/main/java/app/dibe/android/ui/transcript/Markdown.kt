@@ -40,7 +40,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.dibe.android.R
 
-/** The small markdown subset the AI providers answer in: headings, lists, checklists, quotes, code, bold, italic. */
+/** The small markdown subset the AI providers answer in: headings, lists, checklists, quotes, tables, code, bold, italic. */
 sealed interface MdBlock {
     data class Heading(val level: Int, val text: AnnotatedString) : MdBlock
     data class Paragraph(val text: AnnotatedString) : MdBlock
@@ -48,6 +48,8 @@ sealed interface MdBlock {
     data class Item(val text: AnnotatedString, val depth: Int, val marker: String, val checked: Boolean? = null) : MdBlock
     data class Quote(val text: AnnotatedString) : MdBlock
     data class Code(val text: String) : MdBlock
+    /** [rtl] is the table's own direction, null when no cell has a letter. */
+    data class Table(val header: List<AnnotatedString>, val rows: List<List<AnnotatedString>>, val rtl: Boolean?) : MdBlock
     /** A ```` ```dibe:… ```` block that parsed; one that didn't is dropped rather than shown raw. */
     data class Graphic(val visual: Visual) : MdBlock
     data object Rule : MdBlock
@@ -74,7 +76,7 @@ fun parseMarkdown(source: String, code: SpanStyle = PlainCode): List<MdBlock> {
         blocks += MdBlock.Paragraph(inlineMarkdown(paragraph.joinToString(" "), code))
         paragraph.clear()
     }
-    val lines = tablesAsVisuals(source.replace("\r\n", "\n")).lines()
+    val lines = legacyTables(source.replace("\r\n", "\n")).lines()
     var i = 0
     while (i < lines.size) {
         val line = lines[i++]
@@ -89,6 +91,15 @@ fun parseMarkdown(source: String, code: SpanStyle = PlainCode): List<MdBlock> {
             continue
         }
         if (line.isBlank()) { flush(); continue }
+        val table = tableAt(lines, i - 1)
+        if (table != null) {
+            flush()
+            val (found, end) = table
+            fun styled(cells: List<String>) = cells.map { inlineMarkdown(it, code) }
+            blocks += MdBlock.Table(styled(found.header), found.rows.map(::styled), found.rtl)
+            i = end
+            continue
+        }
         if (ruleLine.matches(line)) { flush(); blocks += MdBlock.Rule; continue }
         val block: MdBlock? = headingLine.matchEntire(line)?.let {
             MdBlock.Heading(it.groupValues[1].length, inlineMarkdown(it.groupValues[2], code))
@@ -238,6 +249,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
                         .padding(12.dp),
                     style = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 )
+                is MdBlock.Table -> TableView(block, spaced.fillMaxWidth())
                 is MdBlock.Graphic -> VisualCard(block.visual, spaced.padding(vertical = 4.dp))
                 MdBlock.Rule -> HorizontalDivider(spaced.padding(vertical = 4.dp), color = colors.outlineVariant)
             }

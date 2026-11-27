@@ -27,9 +27,6 @@ sealed interface Visual {
     data class Tree(override val title: String, val start: String, val nodes: Map<String, Node>) : Visual {
         data class Node(val title: String, val body: String, val choices: List<Pair<String, String>>)
     }
-
-    /** Pipe rows; the first is the header. Each later row is one item compared across the columns. */
-    data class Compare(override val title: String, val header: List<String>, val rows: List<List<String>>) : Visual
 }
 
 /** `dibe:chart`, `dibe-chart` → `chart`. */
@@ -55,7 +52,6 @@ fun parseVisual(kind: String, body: String): Visual? {
         "flow", "flowchart" -> flow(title, rows)
         "timeline" -> timeline(title, rows)
         "tree", "decision-tree" -> tree(title, rows)
-        "compare", "table" -> compare(title, rows)
         else -> null
     }
 }
@@ -135,53 +131,12 @@ private fun tree(title: String, lines: List<String>): Visual? {
     return Visual.Tree(title, if ("start" in nodes) "start" else nodes.keys.first(), nodes)
 }
 
-private val separatorRow = Regex("""^[\s|:-]+$""")
-
-private fun compare(title: String, lines: List<String>): Visual? {
-    val rows = lines.filterNot { separatorRow.matches(it) }.map(::cells).filter { it[0].isNotEmpty() }
-    if (rows.size < 2 || rows[0].size < 2) return null
-    val header = rows[0]
-    return Visual.Compare(title, header, rows.drop(1).take(MAX_TABLE_ROWS).map { row -> List(header.size) { row.getOrElse(it) { "" } } })
-}
-
 private const val MAX_ROWS = 8
-/** A comparison is also every Markdown table (see [tablesAsVisuals]), which runs longer than a chart. */
-private const val MAX_TABLE_ROWS = 30
-
-private val tableSeparator = Regex("""^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$""")
-
-/**
- * Every Markdown table as a comparison visual. No renderer here draws tables (the screen, PDF, Word
- * and HTML all showed the pipes), and a table is exactly a comparison: a header row, then one row per item.
- */
-fun tablesAsVisuals(markdown: String): String {
-    val lines = markdown.split("\n")
-    val out = mutableListOf<String>()
-    var fenced = false
-    var i = 0
-    while (i < lines.size) {
-        val line = lines[i]
-        if (line.trimStart().startsWith("```")) fenced = !fenced
-        val separator = lines.getOrElse(i + 1) { "" }
-        if (!fenced && '|' in line && '|' in separator && tableSeparator.matches(separator)) {
-            var end = i + 2
-            while (end < lines.size && '|' in lines[end] && lines[end].isNotBlank()) end++
-            out += "```dibe:compare"
-            (listOf(line) + lines.subList(i + 2, end)).forEach { out += it.replace("**", "").replace("__", "") }
-            out += "```"
-            i = end
-        } else {
-            out += line
-            i++
-        }
-    }
-    return out.joinToString("\n")
-}
 
 private val fencedVisual = Regex("""(?m)^[ \t]*`{3,}[ \t]*dibe[:-]([a-zA-Z]+)[ \t]*\n([\s\S]*?)\n[ \t]*`{3,}[ \t]*$""")
 
 /** [markdown] with every visual written out as plain Markdown, for files that can't draw it. */
-fun visualsAsMarkdown(markdown: String): String = tablesAsVisuals(markdown).replace(fencedVisual) { match ->
+fun visualsAsMarkdown(markdown: String): String = legacyTables(markdown).replace(fencedVisual) { match ->
     parseVisual(match.groupValues[1].lowercase(), match.groupValues[2])?.asMarkdown().orEmpty()
 }
 
@@ -199,10 +154,6 @@ private fun Visual.asMarkdown(): String {
             lines += "- **${node.title}**" + if (node.body.isNotBlank()) " ${node.body}" else ""
             node.choices.forEach { (label, target) -> lines += "  - $label → ${nodes[target]?.title ?: target}" }
         }
-        is Visual.Compare -> rows.forEach { row ->
-            lines += "- **${row[0]}**"
-            row.drop(1).forEachIndexed { c, cell -> if (cell.isNotBlank()) lines += "  - ${header[c + 1]}: $cell" }
-        }
     }
     return lines.joinToString("\n")
 }
@@ -216,13 +167,8 @@ fun Visual.rtl(): Boolean? {
         is Visual.Flow -> layers.flatten().joinToString()
         is Visual.Timeline -> events.joinToString { it.title }
         is Visual.Tree -> nodes.values.joinToString { it.title }
-        is Visual.Compare -> header.joinToString()
     }
-    for (c in text) when (Character.getDirectionality(c)) {
-        Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> return true
-        Character.DIRECTIONALITY_LEFT_TO_RIGHT -> return false
-    }
-    return null
+    return strongRtl(text)
 }
 
 /** Private-use marks around an index: no Markdown meaning, never in real text. */
@@ -234,7 +180,7 @@ private const val MARK = '\uE000'
  */
 fun extractVisuals(markdown: String): Pair<String, List<Visual>> {
     val visuals = mutableListOf<Visual>()
-    val marked = tablesAsVisuals(markdown).replace(fencedVisual) { match ->
+    val marked = legacyTables(markdown).replace(fencedVisual) { match ->
         val visual = parseVisual(match.groupValues[1].lowercase(), match.groupValues[2]) ?: return@replace ""
         visuals += visual
         "\n\n$MARK${visuals.lastIndex}$MARK\n\n"

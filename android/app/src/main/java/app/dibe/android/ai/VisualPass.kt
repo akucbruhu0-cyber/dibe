@@ -9,6 +9,9 @@ object VisualPass {
     /** Presets whose output is not a summary get no visuals. */
     fun appliesTo(preset: String) = preset != "translate"
 
+    /** Leads a summary request (added when sending, so saved prompts get it too): comparisons arrive as tables. */
+    const val TABLE_RULE = "When the content compares two or more items across the same attributes, present that comparison as a Markdown table; otherwise do not use tables. A table includes every item and attribute that was discussed, with as many rows and columns as that takes; never shorten it to keep it small."
+
     const val PROMPT = """Output only the requested content. No introductions, explanations, or commentary.
 
 You may add visuals to the summary of a recording below: 0 to 3 of them, each only where it shows something the text alone conveys poorly. When nothing fits, output nothing at all. Write each as a fenced block in exactly one of these formats. All visible text is in {language}; labels are short (at most 6 words).
@@ -18,7 +21,7 @@ Choose the kind by what the content holds:
 - a process, or causes and their effects: flow
 - dates, deadlines, phases or an order of events: timeline
 - a choice the listener faces, with its outcomes: tree
-- two or more options, approaches or people side by side: compare
+Comparisons belong in the summary's tables, so never draw one.
 
 Put each visual under the heading whose section it explains.
 
@@ -62,15 +65,6 @@ b::Outcome B
 What it means.
 ```
 
-A comparison, for two or more approaches, options, positions or people set side by side. The first row names the columns; each later row is one item.
-```dibe:compare
-after: <heading>
-title: <title>
-Approach | Main idea | Weakness
-First | ... | ...
-Second | ... | ...
-```
-
 Do not repeat a kind unless the content clearly calls for it. Only blocks, nothing between them.
 
 <summary>
@@ -82,8 +76,8 @@ Do not repeat a kind unless the content clearly calls for it. Only blocks, nothi
 </transcript>"""
 
     /** For a question's answer: the same formats, without `after:`, since an answer has no sections. */
-    val ASK = "When a visual would make the answer clearer (numbers said in the recording, a process, an order of events, a choice, options side by side), " +
-        "add it as a fenced block in one of these formats, with its text in {language}. Use a comparison block instead of a Markdown table.\n\n" +
+    val ASK = "When a visual would make the answer clearer (numbers said in the recording, a process, an order of events, a choice), " +
+        "add it as a fenced block in one of these formats, with its text in {language}. For items compared side by side, use a Markdown table.\n\n" +
         PROMPT.substring(PROMPT.indexOf("A chart,"), PROMPT.indexOf("Do not repeat")).replace(Regex("(?m)^after: .*\n"), "").trim()
 
     private val block = Regex("""```[ \t]*dibe[:-]([a-z]+)[ \t]*\n(.*?)\n[ \t]*```""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))

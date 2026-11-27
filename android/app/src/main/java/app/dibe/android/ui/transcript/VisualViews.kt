@@ -133,7 +133,6 @@ private fun VisualCardBody(visual: Visual, modifier: Modifier) {
                 is Visual.Flow -> Flow(visual, progress)
                 is Visual.Timeline -> Timeline(visual, progress)
                 is Visual.Tree -> Tree(visual)
-                is Visual.Compare -> Compare(visual, progress)
             }
         }
     }
@@ -274,36 +273,6 @@ private fun Tree(tree: Visual.Tree) {
                     TextButton(onClick = { path = listOf(tree.start) }) {
                         Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp))
                         Text(stringResource(R.string.visual_start_over), Modifier.padding(start = 6.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** One card per compared item: a phone is too narrow for a wide table. */
-@Composable
-private fun Compare(compare: Visual.Compare, progress: Float) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        compare.rows.forEachIndexed { i, row ->
-            val color = colorOf(i, null)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .rise(stagger(progress, i, compare.rows.size))
-                    .clip(MaterialTheme.shapes.medium)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
-            ) {
-                Box(Modifier.width(4.dp).fillMaxHeight().background(color))
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(row[0], style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content), color = color)
-                    row.drop(1).forEachIndexed { c, cell ->
-                        if (cell.isBlank()) return@forEachIndexed
-                        Column {
-                            Text(compare.header[c + 1], style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Content), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(cell, style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content))
-                        }
                     }
                 }
             }

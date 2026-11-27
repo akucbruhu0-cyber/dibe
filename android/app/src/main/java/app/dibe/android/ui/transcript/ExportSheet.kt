@@ -99,7 +99,7 @@ internal fun ExportSheet(
     hasSpeakers: Boolean,
     /** The transcript has follow-up questions; their switch shows only then, and only with the summary. */
     hasThread: Boolean,
-    rtl: Boolean,
+    rtl: (ExportContent) -> Boolean,
     onShare: (ExportOptions) -> Unit,
     onSave: (ExportOptions) -> Unit,
     onDismiss: () -> Unit,
@@ -121,7 +121,7 @@ internal fun ExportSheet(
 
     fun finish(action: (ExportOptions) -> Unit) {
         val options = ExportOptions(
-            format, chosen, timestamps || subtitles, speakers, speakerLabel, rtl, transcriptLabel, summaryLabel,
+            format, chosen, timestamps || subtitles, speakers, speakerLabel, rtl(chosen), transcriptLabel, summaryLabel,
             includeThread = hasThread && thread, threadLabel = threadLabel,
         )
         scope.launch { sheet.hide() }.invokeOnCompletion {

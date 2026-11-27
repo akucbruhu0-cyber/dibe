@@ -377,7 +377,7 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
                 hasSummary = record.summary != null,
                 hasSpeakers = state.hasSpeakers,
                 hasThread = !record.thread.isNullOrEmpty(),
-                rtl = state.rtl,
+                rtl = { exportIsRtl(record, it) },
                 onShare = vm::share,
                 onSave = { options ->
                     vm.prepareSave(options)

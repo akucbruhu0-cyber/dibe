@@ -30,7 +30,7 @@ class VisualTest {
     }
 
     @Test
-    fun tree_and_timeline_and_compare() {
+    fun tree_and_timeline() {
         val tree = parseVisual("tree", "start::מהו המוקד?\n- תיאוריה => t\n- שטח => e\n\nt::סקירה\nהשוואת מודלים.\n\ne::ראיונות") as Visual.Tree
         assertEquals("start", tree.start)
         assertEquals(listOf("תיאוריה" to "t", "שטח" to "e"), tree.nodes.getValue("start").choices)
@@ -38,10 +38,6 @@ class VisualTest {
 
         val timeline = parseVisual("timeline", "שבועיים | גיבוש | בחירת מאמרים\nסוף הסמסטר | הגשה") as Visual.Timeline
         assertEquals(Visual.Timeline.Event("סוף הסמסטר", "הגשה", ""), timeline.events[1])
-
-        val compare = parseVisual("compare", "| גישה | רעיון |\n|---|---|\n| מינימליסטית | לוגיקה |\n| פרגמטית |") as Visual.Compare
-        assertEquals(listOf("גישה", "רעיון"), compare.header)
-        assertEquals(listOf("פרגמטית", ""), compare.rows[1])
     }
 
     @Test
@@ -74,13 +70,31 @@ class VisualTest {
     }
 
     @Test
-    fun tablesBecomeComparisons_butNotInsideCode() {
-        val (_, visuals) = extractVisuals("סיכום:\n\n| קטגוריה | הגדרה |\n| :--- | :--- |\n| **זמן** | משער |\n| איכות | רשלני |\n\nסוף")
-        val compare = visuals.single() as Visual.Compare
-        assertEquals(listOf("קטגוריה", "הגדרה"), compare.header)
-        assertEquals(listOf(listOf("זמן", "משער"), listOf("איכות", "רשלני")), compare.rows)
-        val code = "```\n| a | b |\n|---|---|\n```"
-        assertEquals(code, tablesAsVisuals(code))
+    fun legacyComparisonFences_becomeMarkdownTables() {
+        assertEquals("**ח**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |", legacyTables("```dibe:compare\ntitle: ח\nA | B\n1 | 2\n```"))
+        // Neighbouring text is kept apart; the model's own separator and empty rows go, empty cells stay.
+        assertEquals(
+            "לפני\n\n|  | B |\n| --- | --- |\n| x \\| y |  |\n| - | - |\n\nאחרי",
+            legacyTables("לפני\n```dibe:table\nafter: ח\ntitle: \"\"\n| | B |\n|---|---|\n| x \\| y | | extra |\n| | |\n- | -\n```\nאחרי"),
+        )
+        assertEquals("a\n\nb", legacyTables("a\n\n```dibe-compare\ntitle: ריק\n```\n\nb").replace(Regex("\n{3,}"), "\n\n"))
+        // Still streaming, or quoted inside a code block: left alone.
+        val open = "```dibe:compare\nA | B\n1 | 2"
+        assertEquals(open, legacyTables(open))
+        val quoted = "````\n```dibe:compare\nA | B\n````"
+        assertEquals(quoted, legacyTables(quoted))
+        val pipes = "| a |\r\n|---|\r\n"
+        assertEquals(pipes, legacyTables(pipes))
+        assertNull(parseVisual("compare", "A | B\n1 | 2"))
+    }
+
+    @Test
+    fun legacyComparisons_areDrawnAsTablesEverywhere_notAsVisuals() {
+        val markdown = "```dibe:compare\nA | B\n1 | 2\n```"
+        assertTrue(parseMarkdown(markdown).single() is MdBlock.Table)
+        val (marked, visuals) = extractVisuals(markdown)
+        assertTrue(visuals.isEmpty())
+        assertTrue(app.dibe.android.export.parseMarkdown(marked).single() is app.dibe.android.export.Block.Table)
     }
 
     @Test

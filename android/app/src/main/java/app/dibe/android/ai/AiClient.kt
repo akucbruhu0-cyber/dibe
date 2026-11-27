@@ -33,7 +33,7 @@ class AiClient {
      */
     suspend fun summarize(record: TranscriptRecord, settings: AiSettings, uiLanguage: String, speakerLabel: String = "Speaker"): String {
         if (record.segments.isEmpty()) throw AiException(AiException.Kind.BAD_RESPONSE, "The transcript is empty")
-        val template = settings.summaryPrompt
+        val template = settings.summaryPrompt.let { if (VisualPass.appliesTo(settings.preset)) "${VisualPass.TABLE_RULE}\n\n$it" else it }
         val speakers = speakersOf(record)
         fun fill(transcript: String) = fillPrompt(template, transcript = transcript, language = uiLanguage, speakers = speakers)
         val chunks = chunkLines(transcriptText(record, speakerLabel).split("\n"), fill(""), settings.contextTokens)

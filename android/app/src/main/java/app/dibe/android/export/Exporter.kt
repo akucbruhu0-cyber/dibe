@@ -15,6 +15,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import app.dibe.android.ui.transcript.extractVisuals
+import app.dibe.android.ui.transcript.legacyTables
 import app.dibe.android.ui.transcript.visualAt
 import java.io.OutputStream
 import java.util.Base64
@@ -67,7 +68,7 @@ object Exporter {
      */
     fun text(record: TranscriptRecord, options: ExportOptions): String {
         // HTML draws the questions in bubbles; every other format carries them as text after the summary.
-        val summary = listOf(record.summary?.jsTrim() ?: "", if (options.format == ExportFormat.HTML) "" else threadMarkdown(record, options))
+        val summary = listOf(written(record.summary ?: "", options), if (options.format == ExportFormat.HTML) "" else threadMarkdown(record, options))
             .filter { it.isNotEmpty() }.joinToString("\n\n")
         val segments = record.segments
         return when (options.format) {
@@ -82,6 +83,10 @@ object Exporter {
             ExportFormat.TXT -> plainText(segments, summary, record, options)
         }
     }
+
+    /** AI text as a file carries it: Markdown gets old comparisons as tables, every other format reads the stored text. */
+    private fun written(text: String, options: ExportOptions) =
+        (if (options.format == ExportFormat.MD) legacyTables(text) else text).jsTrim()
 
     private fun plainText(segments: List<Segment>, summary: String, record: TranscriptRecord, options: ExportOptions): String {
         val transcript = segments.joinToString("\n\n") { segment ->
@@ -169,6 +174,12 @@ object Exporter {
             }
         }
         val title = record.name.jsTrim()
+        // Only on a page with a table, so every other page stays byte for byte the desktop's.
+        val tableStyle = if (sections.none { "<div class=\"table-wrap\">" in it }) "" else {
+            ".html .table-wrap{overflow-x:auto;margin:1rem 0}.html table{border-collapse:collapse;width:100%}" +
+                ".html th,.html td{padding:.45rem .7rem;border:1px solid $border;text-align:start;vertical-align:top}" +
+                ".html th{background:#CDEBD5}"
+        }
         val style = ":root{color-scheme:light}html,body{min-height:100%;margin:0;background:$background;color:$foreground}" +
             ".html{box-sizing:border-box;min-height:100vh;font-family:Roboto,Arial,sans-serif;max-width:1000px;margin:auto;padding:22px;line-height:1.5;background:$background;color:$foreground}" +
             ".html h1{text-align:center;color:$primary}.html h2{border-bottom:1px solid $border;padding-bottom:.35rem}.html .segment{margin-top:18px}" +
@@ -184,7 +195,7 @@ object Exporter {
             "<meta charset=\"utf-8\">",
             "<meta name=\"color-scheme\" content=\"light\">",
             "<title>${escapeHtml(title)}</title>",
-            "<style>$style</style>",
+            "<style>$style$tableStyle</style>",
             "</head>",
             "<body>",
             "<main class=\"html printable\" dir=\"$direction\">",
@@ -281,7 +292,7 @@ object Exporter {
     private fun threadMarkdown(record: TranscriptRecord, options: ExportOptions): String {
         val thread = exportedThread(record, options)
         if (thread.isEmpty()) return ""
-        return (listOf("## ${options.threadLabel}") + thread.map { "> **${it.question.jsTrim()}**\n\n${it.answer.jsTrim()}" }).joinToString("\n\n")
+        return (listOf("## ${options.threadLabel}") + thread.map { "> **${it.question.jsTrim()}**\n\n${written(it.answer, options)}" }).joinToString("\n\n")
     }
 
     private fun sectioned(transcript: String, summary: String, options: ExportOptions, heading: (String) -> String) =
@@ -333,6 +344,16 @@ internal fun formatTimestamp(centis: Long, alwaysIncludeHours: Boolean, decimalM
     val hoursMarker = if (alwaysIncludeHours || hours != 0L) "${hours.toString().padStart(2, '0')}:" else ""
     val result = "$hoursMarker${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
     return if (includeMilliseconds) "$result$decimalMarker${milliseconds.toString().padStart(3, '0')}" else result
+}
+
+/** More columns than this do not fit across an upright page. */
+private const val UPRIGHT_COLUMNS = 6
+
+/** Whether PDF and Word turn the whole document sideways: a table that goes into it has too many columns. */
+internal fun hasWideTable(record: TranscriptRecord, options: ExportOptions): Boolean {
+    if (options.content == ExportContent.TRANSCRIPT) return false
+    val texts = listOf(record.summary.orEmpty()) + exportedThread(record, options).map { it.answer }
+    return texts.any { text -> parseMarkdown(text).any { it is Block.Table && it.header.size > UPRIGHT_COLUMNS } }
 }
 
 /** The follow-up questions this export carries: none unless asked for, and never without the summary. */

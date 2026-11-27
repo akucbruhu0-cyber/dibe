@@ -40,7 +40,6 @@ internal class VisualDrawing(
             is Visual.Flow -> flow(visual, y)
             is Visual.Timeline -> timeline(visual, y)
             is Visual.Tree -> tree(visual, y)
-            is Visual.Compare -> if (visual.header.size <= 4) table(visual, y) else compare(visual, y)
         }
         height = y + PAD
     }
@@ -228,48 +227,6 @@ internal class VisualDrawing(
             node.choices.forEach { (label, target) ->
                 y += 2f + text("$label – ${tree.nodes[target]?.title ?: target}", 10f, INK, regular, 10f, y, inner - 10f).height
             }
-        }
-        return y
-    }
-
-    /** A comparison of a few columns, and every Markdown table, as a table: a header over hairline-ruled rows. */
-    private fun table(compare: Visual.Compare, top: Float): Float {
-        // The first column names the item; the others carry the longer text.
-        val weights = List(compare.header.size) { if (it == 0) 1f else 1.6f }
-        val unit = inner / weights.sum()
-        val starts = weights.runningFold(0f) { acc, w -> acc + w * unit }
-        fun row(cells: List<String>, y: Float, face: (Int) -> Typeface, color: Int): Float =
-            cells.indices.maxOf { c -> text(cells[c], 10f, color, face(c), starts[c] + 5f, y, weights[c] * unit - 10f).height.toFloat() }
-        var y = top + row(compare.header, top, { bold }, ACCENT) + 6f
-        val headerRule = y
-        ops += { it.drawRect(PAD, headerRule, PAD + inner, headerRule + 1.5f, fill(ACCENT)) }
-        y += 1.5f
-        compare.rows.forEachIndexed { i, cells ->
-            y += 6f + row(cells, y + 6f, { if (it == 0) bold else regular }, INK) + 6f
-            if (i < compare.rows.lastIndex) {
-                val rule = y
-                ops += { it.drawRect(PAD, rule, PAD + inner, rule + 0.75f, fill(LINE)) }
-                y += 0.75f
-            }
-        }
-        return y
-    }
-
-    private fun compare(compare: Visual.Compare, top: Float): Float {
-        var y = top
-        compare.rows.forEachIndexed { i, row ->
-            if (i > 0) y += 8f
-            val cardTop = y
-            val color = colorOf(i, null)
-            y += text(row[0], 10f, color, bold, 9f, y, inner - 9f).height
-            row.drop(1).forEachIndexed { c, cell ->
-                if (cell.isBlank()) return@forEachIndexed
-                y += 2f + text(compare.header[c + 1], 8.5f, MUTED, regular, 9f, y, inner - 9f).height
-                y += text(cell, 10f, INK, regular, 9f, y, inner - 9f).height
-            }
-            val edge = x(0f, 3f)
-            val cardBottom = y
-            ops += { it.drawRoundRect(RectF(edge, cardTop, edge + 3f, cardBottom), 1.5f, 1.5f, fill(color)) }
         }
         return y
     }

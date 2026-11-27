@@ -2,6 +2,8 @@ package app.dibe.android.ui.transcript
 
 import app.dibe.android.data.Segment
 import app.dibe.android.data.TranscriptRecord
+import app.dibe.android.export.ExportContent
+import app.dibe.android.export.markdownToText
 
 data class Match(val segment: Int, val start: Int, val end: Int)
 
@@ -29,19 +31,29 @@ fun activeSegment(segments: List<Segment>, positionCs: Long): Int {
     return if (found >= 0) found else -(found + 1) - 1
 }
 
-/** True when the first letter with a strong direction is right-to-left (Hebrew, Arabic…). */
-fun isRtlText(text: CharSequence): Boolean {
+/** Whether the first letter with a strong direction is right-to-left (Hebrew, Arabic…); null when there is none. */
+fun strongRtl(text: CharSequence): Boolean? {
     for (char in text) {
         when (Character.getDirectionality(char)) {
             Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> return true
             Character.DIRECTIONALITY_LEFT_TO_RIGHT -> return false
         }
     }
-    return false
+    return null
 }
+
+/** True when the first letter with a strong direction is right-to-left. */
+fun isRtlText(text: CharSequence): Boolean = strongRtl(text) == true
 
 fun transcriptIsRtl(record: TranscriptRecord): Boolean =
     isRtlText(record.segments.asSequence().take(20).joinToString(" ") { it.text })
+
+/**
+ * The direction of an exported file. A summary on its own reads as its own words do (a Hebrew summary
+ * of an English recording), judged without its Markdown; anything with the transcript follows that.
+ */
+fun exportIsRtl(record: TranscriptRecord, content: ExportContent): Boolean =
+    record.summary?.takeIf { content == ExportContent.SUMMARY }?.let { strongRtl(markdownToText(it)) } ?: transcriptIsRtl(record)
 
 /** Desktop `speakerName`: the chosen name, else "Speaker N". */
 fun speakerName(speaker: Int, label: String, names: Map<String, String>?): String =
