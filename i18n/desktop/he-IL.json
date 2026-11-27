@@ -295,6 +295,8 @@
 	"regenerateSummary": "שיפור הסיכום",
 	"customizeSummary": "כוונון הסיכום…",
 	"summaryFailed": "לא ניתן ליצור את הסיכום",
+	"attachmentsSkipped": "לא נשלחו למודל: {names}",
+	"attachmentsTooLong": "הקבצים המצורפים ארוכים מדי לחלון ההקשר של המודל. אפשר להסיר קובץ, או להגדיל את חלון ההקשר בהגדרות.",
 	"attachFiles": "צירוף קבצים",
 	"removeAttachment": "הסרת {name}",
 	"attachmentUnsupported": "אי אפשר לצרף את {name}. אפשר לצרף תמונה, PDF או קובץ טקסט.",

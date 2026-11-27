@@ -203,7 +203,7 @@ function SummaryMenu({ job }: { job: Job | null }) {
 				</PopoverContent>
 			</Popover>
 
-			<ResummarizeDialog open={promptOpen} onOpenChange={setPromptOpen} loading={summarizing} onSubmit={run} />
+			<ResummarizeDialog open={promptOpen} onOpenChange={setPromptOpen} loading={summarizing} onSubmit={run} recordPath={job?.savedPath} />
 		</>
 	)
 }

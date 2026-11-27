@@ -15,6 +15,7 @@ import {
 	type AiClient,
 	type Attachment,
 } from '~/lib/ai'
+import { listAttached, readStored } from '~/lib/attachment-store'
 import { isAutoProjectName } from '~/lib/project-name'
 import { asText } from '~/lib/transcript'
 import { ASK_VISUALS, mergeVisuals, VISUAL_PROMPT, visualsApply, summaryTemplate } from '~/lib/visuals'
@@ -142,6 +143,29 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 		[client, queue, transcriptOf],
 	)
 
+	/** The project's attached files, read for this request. Those the model cannot take are named. */
+	const projectFiles = useCallback(
+		async (job: Job) => {
+			if (!job.savedPath) return []
+			const attached = await listAttached(job.savedPath)
+			if (!attached.length) return []
+			const { files, unreadable } = await readStored(job.savedPath, attached, connection.platform)
+			if (unreadable.length) toast.warning(m.attachmentsSkipped({ names: unreadable.join(', ') }), { position: 'bottom-center' })
+			return files
+		},
+		[connection.platform],
+	)
+
+	/** The bytes left for the transcript beside `rest`; throws when attached text would crowd it out. */
+	const roomBeside = useCallback(
+		(rest: string) => {
+			const budget = inputBudgetBytes(connection.contextTokens)
+			if (utf8Bytes(rest) > budget / 2) throw new Error(m.attachmentsTooLong())
+			return budget - utf8Bytes(rest)
+		},
+		[connection.contextTokens],
+	)
+
 	const summarize = useCallback(
 		async (job: Job, prompt?: string, files: Attachment[] = []) => {
 			const template = prompt ?? task.prompt
@@ -154,7 +178,10 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 			try {
 				const values = { language: appLanguageName(), speakers: speakersOf(job) }
 				const request = summaryTemplate(template)
-				const frame = fillPrompt(request, { ...values, transcript: '' })
+				const attached = [...(await projectFiles(job)), ...files]
+				// Attached text shares the context with the transcript, so it is part of what every piece must fit beside.
+				const frame = inlineTextFiles(fillPrompt(request, { ...values, transcript: '' }), attached)
+				roomBeside(frame)
 				const chunks = chunkLines(transcriptOf(job).split('\n'), frame, connection.contextTokens)
 				let source = chunks[0]
 				if (chunks.length > 1) {
@@ -168,12 +195,12 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 				}
 				let text = ''
 				await client.stream(
-					inlineTextFiles(fillPrompt(request, { ...values, transcript: source }), files),
+					inlineTextFiles(fillPrompt(request, { ...values, transcript: source }), attached),
 					(token) => {
 						text += token
 						setDraft(job.id, text)
 					},
-					files,
+					attached,
 				)
 				text = text.trim()
 				if (!text) throw new Error(m.summaryFailed())
@@ -218,6 +245,8 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 			titleEnabled,
 			nameRecording,
 			task.prompt,
+			projectFiles,
+			roomBeside,
 			connection.contextTokens,
 			client,
 			queue,
@@ -247,8 +276,10 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 				// The whole transcript when it fits, otherwise the summary, which the model can still
 				// answer most questions from.
 				const transcript = transcriptOf(job)
-				const fits = utf8Bytes(transcript) < inputBudgetBytes(connection.contextTokens) - 4_000
-				const context = fits ? transcript : (job.summary ?? transcript.slice(0, inputBudgetBytes(connection.contextTokens) - 4_000))
+				const attached = await projectFiles(job)
+				const room = roomBeside(inlineTextFiles('', attached)) - 4_000
+				const fits = utf8Bytes(transcript) < room
+				const context = fits ? transcript : (job.summary ?? transcript.slice(0, room))
 				const history = (job.thread ?? []).map((entry) => `Q: ${entry.question}\nA: ${entry.answer}`).join('\n\n')
 				const prompt = [
 					`Answer the question about this transcript in ${appLanguageName()}, using markdown. Be direct and specific; quote the transcript where it helps. If the transcript does not say, say so.`,
@@ -260,10 +291,14 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 					.filter(Boolean)
 					.join('\n\n')
 				let text = ''
-				await client.stream(prompt, (token) => {
-					text += token
-					setAnswerDraft(job.id, text)
-				})
+				await client.stream(
+					inlineTextFiles(prompt, attached),
+					(token) => {
+						text += token
+						setAnswerDraft(job.id, text)
+					},
+					attached,
+				)
 				text = text.trim()
 				if (!text) throw new Error(m.summaryFailed())
 				const current = queue.jobs.find((candidate) => candidate.id === job.id)
@@ -279,7 +314,7 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 				clearAnswerDraft(job.id)
 			}
 		},
-		[client, connection.contextTokens, queue, transcriptOf, setAskingFor, setAnswerDraft, clearAsking, clearAnswerDraft],
+		[client, projectFiles, roomBeside, queue, transcriptOf, setAskingFor, setAnswerDraft, clearAsking, clearAnswerDraft],
 	)
 
 	const removeThreadEntry = useCallback(

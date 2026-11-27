@@ -1,7 +1,26 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { toDocx } from '~/lib/docx'
-import { attachmentKind, docxText } from './attachments'
+import { zipSync } from 'fflate'
+import { attachmentKind, docxText, pptxText } from './attachments'
+
+describe('pptxText', () => {
+	const slide = (...lines: string[]) =>
+		new TextEncoder().encode(
+			`<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">${lines.map((line) => `<a:p>${line.split('|').map((run) => `<a:r><a:t>${run}</a:t></a:r>`).join('')}</a:p>`).join('')}</p:sld>`,
+		)
+
+	it('reads every slide’s text in slide order, joining the runs of a line', () => {
+		const deck = zipSync({ 'ppt/slides/slide10.xml': slide('סוף'), 'ppt/slides/slide2.xml': slide('מבוא ל|לוגיקה', '', 'A &amp; B'), 'ppt/notesSlides/notesSlide1.xml': slide('לא') })
+
+		expect(pptxText(deck)).toBe('--- Slide 2 ---\nמבוא ללוגיקה\nA & B\n\n--- Slide 10 ---\nסוף')
+		expect(attachmentKind('deck.PPTX')).toBe('text')
+	})
+
+	it('refuses a zip with no slides', () => {
+		expect(() => pptxText(zipSync({ 'word/document.xml': slide('x') }))).toThrow('Not a presentation')
+	})
+})
 
 describe('docxText', () => {
 	it('reads the paragraphs of a Word document, Hebrew included', async () => {

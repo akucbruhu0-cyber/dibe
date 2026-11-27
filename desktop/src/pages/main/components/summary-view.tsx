@@ -11,6 +11,7 @@ import type { Job } from '../hooks/use-transcribe-queue'
 import { textSizeClass, type TranscriptViewOptions } from '../hooks/use-transcript-view'
 import { VisualSkeleton } from './visual-card'
 import { SummaryMarkdown } from './summary-markdown'
+import { AttachmentRow } from '~/components/attachment-row'
 import { SparkIcon } from '~/components/spark-icon'
 
 /**
@@ -85,6 +86,9 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 							</div>
 						</div>
 					)}
+
+					{/* What the model reads beside the transcript, for this summary and the questions under it. */}
+					{summaries.enabled && job.savedPath && <AttachmentRow recordPath={job.savedPath} platform={preference.ai.connection.platform} />}
 
 					{/* One card for the summary, so its glow can fade out (900ms) on the result instead of vanishing with the draft. */}
 					<div data-glow={summarizing ? 'on' : undefined} className="glow -mx-6 rounded-[22px] px-6 py-5 empty:hidden">

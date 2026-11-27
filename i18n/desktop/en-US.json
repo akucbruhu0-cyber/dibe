@@ -295,6 +295,8 @@
 	"regenerateSummary": "Improve summary",
 	"customizeSummary": "Fine-tune summary…",
 	"summaryFailed": "Could not create summary",
+	"attachmentsSkipped": "Not sent to the model: {names}",
+	"attachmentsTooLong": "The attached files are too long for this model's context. Remove a file, or raise the context size in settings.",
 	"attachFiles": "Attach files",
 	"removeAttachment": "Remove {name}",
 	"attachmentUnsupported": "{name} can't be attached. Attach an image, a PDF or a text file.",

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { toast } from 'sonner'
+import { adoptPending } from '~/lib/attachment-store'
 import { meetingDuring } from '~/lib/calendar'
 import { autoProjectName } from '~/lib/project-name'
 import type { RecordFinishPayload } from '~/lib/recording-origin'
@@ -84,6 +85,9 @@ export async function createRecordingProject(file: RecordingFile, { preference, 
 		toast.error(m.error(), { description: message, position: 'bottom-center' })
 		return false
 	}
+
+	// Files added while recording move in before anything can ask the model about this project.
+	await adoptPending(saved.recordPath).catch((error) => console.warn('could not attach the files added while recording:', error))
 
 	const record: TranscriptRecord = {
 		version: TRANSCRIPT_VERSION,

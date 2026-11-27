@@ -7,6 +7,7 @@ import { Button } from '~/components/ui/button'
 import { Spinner } from '~/components/ui/spinner'
 import { Textarea } from '~/components/ui/textarea'
 import { FileText, ImageIcon, Paperclip, X } from 'lucide-react'
+import { AttachmentRow } from '~/components/attachment-row'
 import {
 	ATTACHMENT_EXTENSIONS,
 	MAX_ATTACHMENT_MB,
@@ -26,6 +27,8 @@ import { SparkIcon } from '~/components/spark-icon'
 interface ResummarizeDialogProps {
 	onSubmit: (prompt: string, files: Attachment[]) => void
 	loading: boolean
+	/** The saved project: files attached here are kept with it. Without one they go with this request only. */
+	recordPath?: string
 	/** Controlled mode: opened from somewhere else (a menu item), so no trigger is rendered. */
 	open?: boolean
 	onOpenChange?: (open: boolean) => void
@@ -34,9 +37,9 @@ interface ResummarizeDialogProps {
 /**
  * A one-off prompt for this transcript: starts from the prompt in settings, with the presets
  * a click away. Nothing here changes settings; that page is the place for the default. Files
- * attached here go with this one request and are dropped when the dialog closes.
+ * attached here stay with a saved project; with no project yet, they go with this one request.
  */
-export default function ResummarizeDialog({ onSubmit, loading, open: openProp, onOpenChange }: ResummarizeDialogProps) {
+export default function ResummarizeDialog({ onSubmit, loading, recordPath, open: openProp, onOpenChange }: ResummarizeDialogProps) {
 	const { ai } = usePreferenceProvider()
 	const summaryPresets = presets.filter((preset) => preset.task === 'summary')
 	const [selected, setSelected] = useState<string>(ai.tasks.summary.preset)
@@ -133,40 +136,44 @@ export default function ResummarizeDialog({ onSubmit, loading, open: openProp, o
 						{!isValid && <p className="text-xs text-destructive">{m.promptMustContainPlaceholder({ placeholder: PLACEHOLDERS.transcript })}</p>}
 					</div>
 
-					<div className="flex flex-wrap items-center gap-1.5">
-						{files.map((file, index) => (
-							<span
-								key={index}
-								className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/65 bg-card/50 py-1 ps-2.5 pe-1 text-xs text-foreground">
-								{file.kind === 'image' ? (
-									<ImageIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-								) : (
-									<FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-								)}
-								{/* File names are often Latin inside a Hebrew window; let each pick its own direction. */}
-								<span dir="auto" className="max-w-[14rem] truncate">
-									{file.name}
+					{recordPath ? (
+						<AttachmentRow recordPath={recordPath} platform={ai.connection.platform} />
+					) : (
+						<div className="flex flex-wrap items-center gap-1.5">
+							{files.map((file, index) => (
+								<span
+									key={index}
+									className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/65 bg-card/50 py-1 ps-2.5 pe-1 text-xs text-foreground">
+									{file.kind === 'image' ? (
+										<ImageIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+									) : (
+										<FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+									)}
+									{/* File names are often Latin inside a Hebrew window; let each pick its own direction. */}
+									<span dir="auto" className="max-w-[14rem] truncate">
+										{file.name}
+									</span>
+									<button
+										type="button"
+										onClick={() => setFiles((previous) => previous.filter((_, position) => position !== index))}
+										aria-label={m.removeAttachment({ name: file.name })}
+										className="cursor-pointer rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground">
+										<X className="h-3 w-3" />
+									</button>
 								</span>
-								<button
-									type="button"
-									onClick={() => setFiles((previous) => previous.filter((_, position) => position !== index))}
-									aria-label={m.removeAttachment({ name: file.name })}
-									className="cursor-pointer rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground">
-									<X className="h-3 w-3" />
-								</button>
-							</span>
-						))}
-						<Button
-							type="button"
-							variant="ghost"
-							size="sm"
-							onClick={() => void attach()}
-							disabled={reading}
-							className="h-7 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground">
-							{reading ? <Spinner className="h-3.5 w-3.5" /> : <Paperclip className="h-3.5 w-3.5" />}
-							{m.attachFiles()}
-						</Button>
-					</div>
+							))}
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								onClick={() => void attach()}
+								disabled={reading}
+								className="h-7 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground">
+								{reading ? <Spinner className="h-3.5 w-3.5" /> : <Paperclip className="h-3.5 w-3.5" />}
+								{m.attachFiles()}
+							</Button>
+						</div>
+					)}
 
 					<Button onMouseDown={handleSubmit} disabled={!isValid || loading || reading} className="w-full">
 						{loading ? m.summarizeLoading() : m.summarizeTranscript()}

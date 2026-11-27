@@ -4,7 +4,7 @@ DIBE transcribes on your device. It has no analytics, no telemetry, no accounts 
 
 ## What stays on your Mac
 
-- Recordings, imported media, transcripts, summaries and settings (`~/Library/Application Support/io.github.akucbruhu0-cyber.dibe` and `~/Documents/DIBE`).
+- Recordings, imported media, transcripts, summaries, copies of the files you attach (in each recording's `attachments` folder) and settings (`~/Library/Application Support/io.github.akucbruhu0-cyber.dibe` and `~/Documents/DIBE`).
 - Transcription itself: the `vibe-server` engine inside the app runs locally and listens only on `127.0.0.1`, behind a token that changes every time it starts.
 
 ## When DIBE uses the network — only when you ask
@@ -13,7 +13,7 @@ DIBE transcribes on your device. It has no analytics, no telemetry, no accounts 
 |---|---|---|
 | Download a model | Hugging Face or the Vibe project's GitHub releases | A normal file download |
 | Transcribe a web link | The website, and GitHub once to download `yt-dlp` | The link you entered |
-| Use AI summaries or dictation clean-up | The provider you configured: Anthropic (Claude), Google (Gemini), your OpenAI-compatible server, or Ollama (local by default) | The transcript text being summarized or cleaned, with your API key |
+| Use AI summaries or dictation clean-up | The provider you configured: Anthropic (Claude), Google (Gemini), your OpenAI-compatible server, or Ollama (local by default) | The transcript text being summarized or cleaned, and any files you attached to that recording (for summaries and questions about it), with your API key |
 | Record from your phone | The pairing page hosted by the Vibe project, and peer-to-peer relays (iroh) | Audio travels encrypted from your phone to your Mac |
 | Report a bug | Opens a pre-filled GitHub issue in your browser | Only what you submit there |
 

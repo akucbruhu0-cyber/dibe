@@ -46,6 +46,34 @@ export interface TranscriptRecord {
 	thread?: AiThreadEntry[]
 	/** The calendar event the recording was made during, when it was matched to one. */
 	meeting?: Meeting
+	/** Files attached for the AI to read, copied into the project folder. */
+	attachments?: StoredAttachment[]
+}
+
+/** Kept in step with Android's record. */
+export interface StoredAttachment {
+	id: string
+	/** The name the user knows the file by. */
+	name: string
+	/** The copy, relative to the project folder: `attachments/<file>`. */
+	file: string
+	mime: string
+	source: 'device' | 'drive'
+}
+
+export const ATTACHMENTS_FOLDER = 'attachments'
+
+/** Only a file directly inside the project's attachments folder: a record is a file anyone can edit. */
+function parseAttachments(value: unknown): StoredAttachment[] | undefined {
+	if (!Array.isArray(value)) return undefined
+	const entries = value.filter((entry): entry is StoredAttachment => {
+		if (typeof entry !== 'object' || entry === null) return false
+		const { id, name, file, mime } = entry as StoredAttachment
+		if (![id, name, file, mime].every((field) => typeof field === 'string')) return false
+		const [folder, leaf, ...deeper] = file.split(/[\\/]/)
+		return folder === ATTACHMENTS_FOLDER && Boolean(leaf) && leaf !== '.' && leaf !== '..' && deeper.length === 0
+	})
+	return entries.length ? entries : undefined
 }
 
 export interface AiThreadEntry {
@@ -361,6 +389,9 @@ export async function readTranscript(path: string): Promise<TranscriptRecord | n
 			return null
 		}
 		return {
+			// Fields this version does not know are kept: every update rewrites the whole record, and
+			// without this a newer DIBE's data would be erased by an older one.
+			...parsed,
 			version: typeof parsed.version === 'number' ? parsed.version : TRANSCRIPT_VERSION,
 			name: parsed.name,
 			sourcePath: typeof parsed.sourcePath === 'string' ? parsed.sourcePath : '',
@@ -375,6 +406,7 @@ export async function readTranscript(path: string): Promise<TranscriptRecord | n
 			summary: typeof parsed.summary === 'string' ? parsed.summary : undefined,
 			thread: parseThread(parsed.thread),
 			meeting: parseMeeting(parsed.meeting),
+			attachments: parseAttachments(parsed.attachments),
 		}
 	} catch (error) {
 		console.warn('failed to read transcript:', path, error)
@@ -437,6 +469,19 @@ export async function updateTranscriptThread(path: string, thread: AiThreadEntry
 		return true
 	} catch (error) {
 		console.warn('failed to update transcript thread:', path, error)
+		return false
+	}
+}
+
+/** Store the list of attached files alongside an already saved transcript. */
+export async function updateTranscriptAttachments(path: string, attachments: StoredAttachment[]): Promise<boolean> {
+	try {
+		const record = await readTranscript(path)
+		if (!record) return false
+		await writeRecordAtomic(path, { ...record, attachments: attachments.length > 0 ? attachments : undefined })
+		return true
+	} catch (error) {
+		console.warn('failed to update transcript attachments:', path, error)
 		return false
 	}
 }

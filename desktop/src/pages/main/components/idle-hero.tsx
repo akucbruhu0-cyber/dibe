@@ -1,3 +1,4 @@
+import { AttachmentRow } from '~/components/attachment-row'
 import { listen } from '@tauri-apps/api/event'
 import { AnimatePresence, motion } from 'framer-motion'
 import { FolderOpen, Link2, Mic, Pause, Play, Plus, Square, Upload, X } from 'lucide-react'
@@ -104,7 +105,7 @@ function Segment({ active, label, onClick, children }: { active?: boolean; label
 }
 
 function RecordPanel() {
-	const { recording, recordElapsed, recordPaused, toggleRecordPause, preference, live } = useSession()
+	const { recording, recordElapsed, recordPaused, toggleRecordPause, preference, live, summaries } = useSession()
 
 	useEffect(() => {
 		// The recording hook loads audio devices for this tab only.
@@ -120,6 +121,8 @@ function RecordPanel() {
 					<LevelMeter />
 				</div>
 				<LiveTranscript live={live} paused={recordPaused} />
+				{/* The lesson's slides can be added while it runs: they wait, then move into its project. */}
+				{summaries.enabled && <AttachmentRow platform={preference.ai.connection.platform} className="shrink-0" />}
 				<div className="flex w-full shrink-0 gap-2">
 					<Button
 						variant="outline"
