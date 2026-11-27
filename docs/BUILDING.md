@@ -95,10 +95,9 @@ chore check-i18n   # translation coverage against en-US
 
 # Create a new release
 
-DIBE has no release pipeline yet (Vibe's depended on its author's signing setup).
-Bump the version in `desktop/src-tauri/tauri.conf.json`, update `CHANGELOG.md`,
-tag `vX.Y.Z`, build with `chore upgrade`, and attach the zipped `DIBE.app` to a
-GitHub release by hand.
+See [RELEASING.md](RELEASING.md): the Release workflow builds and signs both Mac
+apps and the Windows installer into a draft, writes `latest.json` for the
+automatic updater, and publishes it last.
 
 # Landing
 
