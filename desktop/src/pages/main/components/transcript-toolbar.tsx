@@ -13,6 +13,7 @@ import { cn } from '~/lib/style'
 import type { Attachment } from '~/lib/ai'
 import type { TextFormat } from '~/components/format-select'
 import type { Job } from '../hooks/use-transcribe-queue'
+import { summaryKey } from '../hooks/use-summaries'
 import { canEditTranscript, type TranscriptTab, type TranscriptTextSize, type TranscriptViewOptions } from '../hooks/use-transcript-view'
 import { useTranscriptExport } from '../hooks/use-transcript-export'
 import TranscriptExportDialog from './transcript-export-dialog'
@@ -109,7 +110,7 @@ function ViewOptions({ options }: { options: TranscriptViewOptions }) {
  */
 function ViewTabs({ job, tab, setTab }: { job: Job | null; tab: TranscriptTab; setTab: (tab: TranscriptTab) => void }) {
 	const { summaries } = useSession()
-	const summarizing = job ? Boolean(summaries.pending[job.id]) : false
+	const summarizing = job ? Boolean(summaries.pending[summaryKey(job)]) : false
 	if (!job?.summary && !summarizing) return null
 	return (
 		<div role="tablist" className="me-1 inline-flex items-center gap-0.5 rounded-full border border-border bg-muted/50 p-0.5">
@@ -140,8 +141,8 @@ function SummaryMenu({ job }: { job: Job | null }) {
 	const [open, setOpen] = useState(false)
 	const [promptOpen, setPromptOpen] = useState(false)
 
-	const summarizing = job ? Boolean(summaries.pending[job.id]) : false
-	const summaryError = job ? summaries.errors[job.id] : undefined
+	const summarizing = job ? Boolean(summaries.pending[summaryKey(job)]) : false
+	const summaryError = job ? summaries.errors[summaryKey(job)] : undefined
 	const hasSummary = Boolean(job?.summary)
 	const hasText = (job?.segments.length ?? 0) > 0
 	const canSummarize = summaries.enabled && hasText && job?.status !== 'running'

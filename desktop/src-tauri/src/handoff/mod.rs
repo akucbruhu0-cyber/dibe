@@ -7,7 +7,7 @@
 pub mod devices;
 pub mod protocol;
 mod transcribe;
-mod transfer;
+pub(crate) mod transfer;
 
 use std::path::PathBuf;
 

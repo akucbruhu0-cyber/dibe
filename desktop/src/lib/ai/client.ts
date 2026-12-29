@@ -8,10 +8,10 @@ const SAFETY_TOKENS = 1_024
 const BYTES_PER_TOKEN = 4
 
 export interface AiClient {
-	/** The whole answer at once. */
-	ask(prompt: string): Promise<string>
+	/** The whole answer at once. `system` is the fixed rules (prompts.ts); left out when empty. */
+	ask(prompt: string, system?: string): Promise<string>
 	/** The answer as it arrives; resolves with the whole text. Images and PDFs in `files` go as media. */
-	stream(prompt: string, onToken: (text: string) => void, files?: Attachment[]): Promise<string>
+	stream(prompt: string, onToken: (text: string) => void, files?: Attachment[], system?: string): Promise<string>
 }
 
 /** Text files are already in the prompt (`inlineTextFiles`); only images and PDFs travel as media. */
@@ -116,10 +116,11 @@ async function failure(label: string, response: Response) {
 
 class Ollama implements AiClient {
 	constructor(private connection: AiConnection) {}
-	private body(prompt: string, stream: boolean, files: Attachment[] = []) {
+	private body(prompt: string, stream: boolean, files: Attachment[] = [], system?: string) {
 		const images = media(files).map((file) => file.data)
 		return JSON.stringify({
 			model: this.connection.model,
+			...(system && { system }),
 			prompt,
 			stream,
 			...(images.length > 0 && { images }),
@@ -130,20 +131,20 @@ class Ollama implements AiClient {
 		// Ollama checks Origin; the plugin's unsafe-headers feature lets us set it.
 		return { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1' }
 	}
-	async ask(prompt: string) {
+	async ask(prompt: string, system?: string) {
 		const response = await fetch(`${this.connection.ollamaBaseUrl.replace(/\/+$/, '')}/api/generate`, {
 			method: 'POST',
 			headers: this.headers(),
-			body: this.body(prompt, false),
+			body: this.body(prompt, false, [], system),
 		})
 		if (!response.ok) throw await failure('Ollama', response)
 		return (await response.json())?.response ?? ''
 	}
-	async stream(prompt: string, onToken: (text: string) => void, files?: Attachment[]) {
+	async stream(prompt: string, onToken: (text: string) => void, files?: Attachment[], system?: string) {
 		const response = await fetch(`${this.connection.ollamaBaseUrl.replace(/\/+$/, '')}/api/generate`, {
 			method: 'POST',
 			headers: this.headers(),
-			body: this.body(prompt, true, files),
+			body: this.body(prompt, true, files, system),
 		})
 		if (!response.ok) throw await failure('Ollama', response)
 		let text = ''
@@ -191,21 +192,21 @@ class OpenAICompatible implements AiClient {
 		})
 		return parts.length > 0 ? [{ type: 'text', text: prompt }, ...parts] : prompt
 	}
-	private body(prompt: string, stream: boolean, files: Attachment[] = []) {
+	private body(prompt: string, stream: boolean, files: Attachment[] = [], system?: string) {
 		return JSON.stringify({
 			model: this.connection.model,
 			max_tokens: outputTokens(this.connection.contextTokens),
 			stream,
-			messages: [{ role: 'user', content: this.content(prompt, files) }],
+			messages: [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: this.content(prompt, files) }],
 		})
 	}
-	async ask(prompt: string) {
-		const response = await fetch(this.url(), { method: 'POST', headers: this.headers(), body: this.body(prompt, false) })
+	async ask(prompt: string, system?: string) {
+		const response = await fetch(this.url(), { method: 'POST', headers: this.headers(), body: this.body(prompt, false, [], system) })
 		if (!response.ok) throw await failure(this.label, response)
 		return (await response.json()).choices?.[0]?.message?.content ?? ''
 	}
-	async stream(prompt: string, onToken: (text: string) => void, files?: Attachment[]) {
-		const response = await fetch(this.url(), { method: 'POST', headers: this.headers(), body: this.body(prompt, true, files) })
+	async stream(prompt: string, onToken: (text: string) => void, files?: Attachment[], system?: string) {
+		const response = await fetch(this.url(), { method: 'POST', headers: this.headers(), body: this.body(prompt, true, files, system) })
 		if (!response.ok) throw await failure(this.label, response)
 		let text = ''
 		await readLines(response, (line) => {
@@ -231,7 +232,7 @@ class Claude implements AiClient {
 	private headers() {
 		return { Origin: '', Referer: '', 'X-API-Key': this.connection.claudeApiKey, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' }
 	}
-	private body(prompt: string, stream: boolean, files: Attachment[] = []) {
+	private body(prompt: string, stream: boolean, files: Attachment[] = [], system?: string) {
 		const blocks = media(files).map((file) => ({
 			type: file.kind === 'pdf' ? 'document' : 'image',
 			source: { type: 'base64', media_type: file.mime, data: file.data },
@@ -240,17 +241,18 @@ class Claude implements AiClient {
 			model: this.connection.model,
 			max_tokens: outputTokens(this.connection.contextTokens),
 			stream,
+			...(system && { system }),
 			// Anthropic advises the media before the instructions that refer to it.
 			messages: [{ role: 'user', content: blocks.length > 0 ? [...blocks, { type: 'text', text: prompt }] : prompt }],
 		})
 	}
-	async ask(prompt: string) {
-		const response = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: this.headers(), body: this.body(prompt, false) })
+	async ask(prompt: string, system?: string) {
+		const response = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: this.headers(), body: this.body(prompt, false, [], system) })
 		if (!response.ok) throw await failure('Claude', response)
 		return (await response.json()).content?.[0]?.text ?? ''
 	}
-	async stream(prompt: string, onToken: (text: string) => void, files?: Attachment[]) {
-		const response = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: this.headers(), body: this.body(prompt, true, files) })
+	async stream(prompt: string, onToken: (text: string) => void, files?: Attachment[], system?: string) {
+		const response = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: this.headers(), body: this.body(prompt, true, files, system) })
 		if (!response.ok) throw await failure('Claude', response)
 		let text = ''
 		await readLines(response, (line) => {

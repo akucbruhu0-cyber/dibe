@@ -3,22 +3,30 @@ import { toast } from 'sonner'
 import { m } from '~/paraglide/messages.js'
 import {
 	appLanguageName,
+	askSystem,
 	chunkLines,
 	cleanTitle,
 	createClient,
 	fillPrompt,
 	inlineTextFiles,
 	inputBudgetBytes,
+	manualRequest,
+	manualSystem,
+	partSystem,
+	summarySystem,
 	TITLE_PROMPT,
 	TITLE_TRANSCRIPT_CHARS,
 	utf8Bytes,
 	type AiClient,
 	type Attachment,
+	type VisualKind,
 } from '~/lib/ai'
 import { listAttached, readStored } from '~/lib/attachment-store'
 import { isAutoProjectName } from '~/lib/project-name'
 import { asText } from '~/lib/transcript'
-import { ASK_VISUALS, mergeVisuals, VISUAL_PROMPT, visualsApply, summaryTemplate } from '~/lib/visuals'
+import { firstPath } from '~/lib/transcripts-store'
+import { applyScores, insertManualVisual } from '~/lib/visual-scores'
+import { visualsApply } from '~/lib/visuals'
 import { usePreferenceProvider } from '~/providers/preference'
 import type { Job, TranscribeQueue } from './use-transcribe-queue'
 
@@ -28,12 +36,20 @@ export interface SummaryProgress {
 	total: number
 }
 
+/**
+ * What the in-flight records are keyed by: the project file, so a summary still shows (and saves)
+ * after the user opened another project and came back, which makes a new job for the same file. By
+ * its first path: the AI title renames the project while its summary is being written.
+ */
+export const summaryKey = (job: Pick<Job, 'id' | 'savedPath'>) => (job.savedPath ? firstPath(job.savedPath) : job.id)
+
+/** Every record below is keyed by `summaryKey`. */
 export interface Summaries {
 	/** The summary task is switched on in settings. */
 	enabled: boolean
-	/** Job ids currently waiting on the model. */
+	/** Projects currently waiting on the model. */
 	pending: Record<string, boolean>
-	/** Text of a summary as it streams in, by job id, until it is saved. */
+	/** Text of a summary as it streams in, until it is saved. */
 	drafts: Record<string, string>
 	/** Part counts for transcripts too long for one request. */
 	progress: Record<string, SummaryProgress>
@@ -45,10 +61,10 @@ export interface Summaries {
 	ask: (job: Job, question: string) => Promise<boolean>
 	/** The answer being written for a job, while it streams. */
 	answerDrafts: Record<string, string>
-	/** Job ids waiting on an answer. */
+	/** Projects waiting on an answer. */
 	asking: Record<string, boolean>
-	/** Job ids whose summary is written and whose charts are still being drawn. */
-	visualizing: Record<string, boolean>
+	/** "Add a chart": one visual of `kind` into the saved summary, or why not. */
+	addVisual: (job: Job, kind: VisualKind, request: string) => Promise<'added' | 'no-data' | 'failed'>
 	removeThreadEntry: (job: Job, index: number) => void
 	/** Job whose summary just started or arrived, so the view can switch to it once. */
 	showSummary: string | null
@@ -114,7 +130,6 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 	const [errors, setError, clearError] = useRecord<string>()
 	const [answerDrafts, setAnswerDraft, clearAnswerDraft] = useRecord<string>()
 	const [asking, setAskingFor, clearAsking] = useRecord<boolean>()
-	const [visualizing, setVisualizing, clearVisualizing] = useRecord<boolean>()
 	const [showSummary, setShowSummary] = useState<string | null>(null)
 	// State updates are not synchronous; these sets close the gap where two callers can start the
 	// same job before `pending` renders.
@@ -132,7 +147,7 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 	const transcriptOf = useCallback((job: Job) => asText(job.segments, m.speakerPrefix(), job.speakerNames), [])
 	const speakersOf = useCallback((job: Job) => Object.values(job.speakerNames ?? {}).join(', '), [])
 
-	/** Give a new recording a title from its opening minutes. Extra, like visuals: a failure only logs. */
+	/** Give a new recording a title from its opening minutes. Extra: a failure only logs. */
 	const nameRecording = useCallback(
 		async (job: Job) => {
 			// A finished transcription and the summary it starts can both ask; one request is enough.
@@ -165,78 +180,65 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 	)
 
 	const summarize = useCallback(
-		async (job: Job, prompt?: string, files: Attachment[] = []) => {
+		async (started: Job, prompt?: string, files: Attachment[] = []) => {
 			const template = prompt ?? task.prompt
-			if (!template.trim() || !job.segments.length || inFlight.current.has(job.id)) return false
-			inFlight.current.add(job.id)
-			setPendingFor(job.id, true)
-			clearError(job.id)
-			setDraft(job.id, '')
+			// A file that just finished is still being saved: the summary belongs to its project, not to this job.
+			const job = started.savedPath ? started : { ...started, savedPath: await queue.whenSaved(started.id) }
+			const key = summaryKey(job)
+			if (!template.trim() || !job.segments.length || inFlight.current.has(key)) return false
+			inFlight.current.add(key)
+			setPendingFor(key, true)
+			clearError(key)
+			setDraft(key, '')
 			setShowSummary(job.id)
 			try {
-				const values = { language: appLanguageName(), speakers: speakersOf(job) }
-				const request = summaryTemplate(template)
+				const language = appLanguageName()
+				const values = { language, speakers: speakersOf(job) }
+				// The scores and their checks come with the visual rules; a translation gets neither.
+				const scored = visualsApply(template)
+				const system = summarySystem(language, scored)
 				const attached = [...(await projectFiles(job)), ...files]
 				// Attached text shares the context with the transcript, so it is part of what every piece must fit beside.
-				const frame = inlineTextFiles(fillPrompt(request, { ...values, transcript: '' }), attached)
+				const frame = system + inlineTextFiles(fillPrompt(template, { ...values, transcript: '' }), attached)
 				transcriptRoom(frame, attached, connection.contextTokens)
 				const chunks = chunkLines(transcriptOf(job).split('\n'), frame, connection.contextTokens)
 				let source = chunks[0]
 				if (chunks.length > 1) {
 					const parts: string[] = []
 					for (const [index, chunk] of chunks.entries()) {
-						setProgressFor(job.id, { done: index, total: chunks.length })
-						parts.push((await client.ask(fillPrompt(request, { ...values, transcript: chunk }))).trim())
+						setProgressFor(key, { done: index, total: chunks.length })
+						parts.push((await client.ask(fillPrompt(template, { ...values, transcript: chunk }), partSystem(language))).trim())
 					}
-					setProgressFor(job.id, { done: chunks.length, total: chunks.length })
+					setProgressFor(key, { done: chunks.length, total: chunks.length })
 					source = joinParts(parts)
 				}
-				let text = ''
+				let answer = ''
 				await client.stream(
-					inlineTextFiles(fillPrompt(request, { ...values, transcript: source }), attached),
+					inlineTextFiles(fillPrompt(template, { ...values, transcript: source }), attached),
 					(token) => {
-						text += token
-						setDraft(job.id, text)
+						answer += token
+						setDraft(key, scored ? applyScores(answer, false).text : answer)
 					},
 					attached,
+					system,
 				)
-				text = text.trim()
+				const text = scored ? applyScores(answer, true).text : answer.trim()
 				if (!text) throw new Error(m.summaryFailed())
-				queue.setJobSummary(job.id, text)
+				// By the path it started on: the job may have left the queue since.
+				queue.setJobSummary(job.id, text, job.savedPath)
 				// A (re)summary also names a project that still has the app's name.
 				if (titleEnabled && isAutoProjectName(job.name)) void nameRecording(job)
-				if (visualsApply(template)) {
-					// Visuals are extra: the summary is saved already, so a failure here costs nothing.
-					setVisualizing(job.id, true)
-					try {
-						const visualPrompt = VISUAL_PROMPT.replace('{summary}', text)
-						const room = fillPrompt(visualPrompt, { ...values, transcript: '' })
-						const transcript = chunkLines(transcriptOf(job).split('\n'), room, connection.contextTokens)[0]
-						let answer = ''
-						// Each block joins the summary the moment it closes, so charts arrive one by one.
-						await client.stream(fillPrompt(visualPrompt, { ...values, transcript }), (token) => {
-							answer += token
-							setDraft(job.id, mergeVisuals(text, answer))
-						})
-						const merged = mergeVisuals(text, answer)
-						if (merged !== text) queue.setJobSummary(job.id, merged)
-					} catch (error) {
-						console.warn('visuals failed:', error)
-					} finally {
-						clearVisualizing(job.id)
-					}
-				}
 				return true
 			} catch (error) {
 				console.error('summarize failed:', error)
-				setError(job.id, String(error instanceof Error ? error.message : error))
+				setError(key, String(error instanceof Error ? error.message : error))
 				toast.error(m.summaryFailed(), { position: 'bottom-center' })
 				return false
 			} finally {
-				inFlight.current.delete(job.id)
-				clearPending(job.id)
-				clearProgress(job.id)
-				clearDraft(job.id)
+				inFlight.current.delete(key)
+				clearPending(key)
+				clearProgress(key)
+				clearDraft(key)
 			}
 		},
 		[
@@ -257,71 +259,85 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 			clearPending,
 			clearProgress,
 			clearDraft,
-			setVisualizing,
-			clearVisualizing,
 		],
 	)
 
 	const ask = useCallback(
-		async (job: Job, question: string) => {
+		async (started: Job, question: string) => {
 			const trimmed = question.trim()
-			if (!trimmed || inFlight.current.has(`ask:${job.id}`)) return false
-			inFlight.current.add(`ask:${job.id}`)
-			setAskingFor(job.id, true)
-			setAnswerDraft(job.id, '')
+			const job = started.savedPath ? started : { ...started, savedPath: await queue.whenSaved(started.id) }
+			const key = summaryKey(job)
+			if (!trimmed || inFlight.current.has(`ask:${key}`)) return false
+			inFlight.current.add(`ask:${key}`)
+			setAskingFor(key, true)
+			setAnswerDraft(key, '')
 			try {
 				// The whole transcript when it fits, otherwise the summary, which the model can still
 				// answer most questions from.
+				const system = askSystem(appLanguageName())
 				const transcript = transcriptOf(job)
 				const attached = await projectFiles(job)
-				const room = transcriptRoom(inlineTextFiles('', attached), attached, connection.contextTokens) - 4_000
+				const room = transcriptRoom(system + inlineTextFiles('', attached), attached, connection.contextTokens) - 4_000
 				const fits = utf8Bytes(transcript) < room
 				const context = fits ? transcript : (job.summary ?? transcript.slice(0, room))
 				const history = (job.thread ?? []).map((entry) => `Q: ${entry.question}\nA: ${entry.answer}`).join('\n\n')
-				const prompt = [
-					`Answer the question about this transcript in ${appLanguageName()}, using markdown. Be direct and specific; quote the transcript where it helps. If the transcript does not say, say so.`,
-					ASK_VISUALS.replace('{language}', appLanguageName()),
-					`Transcript${fits ? '' : ' (summary)'}:\n"""\n${context}\n"""`,
-					history ? `Earlier questions:\n${history}` : '',
-					`Question: ${trimmed}`,
-				]
+				const prompt = [`Transcript${fits ? '' : ' (summary)'}:\n"""\n${context}\n"""`, history ? `Earlier questions:\n${history}` : '', `Question: ${trimmed}`]
 					.filter(Boolean)
 					.join('\n\n')
-				let text = ''
+				let answer = ''
 				await client.stream(
 					inlineTextFiles(prompt, attached),
 					(token) => {
-						text += token
-						setAnswerDraft(job.id, text)
+						answer += token
+						setAnswerDraft(key, applyScores(answer, false).text)
 					},
 					attached,
+					system,
 				)
-				text = text.trim()
+				const text = applyScores(answer, true).text
 				if (!text) throw new Error(m.summaryFailed())
-				const current = queue.jobs.find((candidate) => candidate.id === job.id)
-				queue.setJobThread(job.id, [...(current?.thread ?? job.thread ?? []), { question: trimmed, answer: text }])
+				queue.setJobThread(job.id, (thread) => [...thread, { question: trimmed, answer: text }], job.savedPath)
 				return true
 			} catch (error) {
 				console.error('ask failed:', error)
 				toast.error(m.askFailed(), { position: 'bottom-center' })
 				return false
 			} finally {
-				inFlight.current.delete(`ask:${job.id}`)
-				clearAsking(job.id)
-				clearAnswerDraft(job.id)
+				inFlight.current.delete(`ask:${key}`)
+				clearAsking(key)
+				clearAnswerDraft(key)
 			}
 		},
 		[client, projectFiles, connection.contextTokens, queue, transcriptOf, setAskingFor, setAnswerDraft, clearAsking, clearAnswerDraft],
 	)
 
-	const removeThreadEntry = useCallback(
-		(job: Job, index: number) => {
-			const thread = job.thread ?? []
-			queue.setJobThread(
-				job.id,
-				thread.filter((_, position) => position !== index),
-			)
+	const addVisual = useCallback(
+		async (job: Job, kind: VisualKind, request: string) => {
+			const summary = job.summary
+			if (!summary) return 'failed' as const
+			try {
+				const language = appLanguageName()
+				const system = manualSystem(language)
+				const frame = system + manualRequest(kind, request, summary, '', language)
+				// ponytail: the first part with data wins; compare the parts if a later one is often better.
+				for (const transcript of chunkLines(transcriptOf(job).split('\n'), frame, connection.contextTokens)) {
+					const answer = await client.ask(manualRequest(kind, request, summary, transcript, language), system)
+					if (!insertManualVisual(summary, answer, kind)) continue
+					// Into the summary as it is now: it may have been written again while the model worked.
+					queue.setJobSummary(job.id, (current) => insertManualVisual(current, answer, kind) ?? current, job.savedPath)
+					return 'added' as const
+				}
+				return 'no-data' as const
+			} catch (error) {
+				console.error('add visual failed:', error)
+				return 'failed' as const
+			}
 		},
+		[client, connection.contextTokens, queue, transcriptOf],
+	)
+
+	const removeThreadEntry = useCallback(
+		(job: Job, index: number) => queue.setJobThread(job.id, (thread) => thread.filter((_, position) => position !== index), job.savedPath),
 		[queue],
 	)
 
@@ -355,5 +371,5 @@ export function useSummaries(queue: TranscribeQueue): Summaries {
 
 	const clearShowSummary = useCallback(() => setShowSummary(null), [])
 
-	return { enabled, pending, drafts, progress, errors, summarize, ask, answerDrafts, asking, visualizing, removeThreadEntry, showSummary, clearShowSummary }
+	return { enabled, pending, drafts, progress, errors, summarize, ask, answerDrafts, asking, addVisual, removeThreadEntry, showSummary, clearShowSummary }
 }

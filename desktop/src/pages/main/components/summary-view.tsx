@@ -9,20 +9,21 @@ import { usePreferenceProvider } from '~/providers/preference'
 import { useSession } from '../session'
 import type { Job } from '../hooks/use-transcribe-queue'
 import { textSizeClass, type TranscriptViewOptions } from '../hooks/use-transcript-view'
-import { VisualSkeleton } from './visual-card'
+import { summaryKey } from '../hooks/use-summaries'
+import { AddVisualDialog } from './add-visual-dialog'
 import { SummaryMarkdown } from './summary-markdown'
 import { AttachmentRow } from '~/components/attachment-row'
 import { SparkIcon } from '~/components/spark-icon'
 
 /**
- * Markdown with a caret at the end while text is still arriving, or a chart skeleton while charts are.
- * The text itself stays ink: the glow around its block is what says the model is writing.
+ * Markdown with a caret at the end while text is still arriving. The text itself stays ink: the glow
+ * around its block is what says the model is writing.
  */
-function Streaming({ text, size, drawing = false }: { text: string; size: TranscriptViewOptions['textSize']; drawing?: boolean }) {
+function Streaming({ text, size }: { text: string; size: TranscriptViewOptions['textSize'] }) {
 	return (
 		<div className={cn('prose prose-neutral text-justify max-w-none dark:prose-invert', textSizeClass[size])}>
 			<SummaryMarkdown text={text} />
-			{drawing ? <VisualSkeleton /> : <span aria-hidden className="ms-0.5 inline-block h-[1em] w-[2px] bg-foreground/60 align-text-bottom" />}
+			<span aria-hidden className="ms-0.5 inline-block h-[1em] w-[2px] bg-foreground/60 align-text-bottom" />
 		</div>
 	)
 }
@@ -41,12 +42,14 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 	const inputRef = useRef<HTMLTextAreaElement>(null)
 	const scrollRef = useRef<HTMLDivElement>(null)
 
-	const summarizing = Boolean(summaries.pending[job.id])
-	const draft = summaries.drafts[job.id]
-	const progress = summaries.progress[job.id]
-	const error = summaries.errors[job.id]
-	const asking = Boolean(summaries.asking[job.id])
-	const answerDraft = summaries.answerDrafts[job.id]
+	// By project file: a summary still streaming shows here again after a visit to another project.
+	const key = summaryKey(job)
+	const summarizing = Boolean(summaries.pending[key])
+	const draft = summaries.drafts[key]
+	const progress = summaries.progress[key]
+	const error = summaries.errors[key]
+	const asking = Boolean(summaries.asking[key])
+	const answerDraft = summaries.answerDrafts[key]
 	const thread = job.thread ?? []
 	const canAsk = summaries.enabled && job.segments.length > 0
 
@@ -93,7 +96,7 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 					{/* One card for the summary, so its glow can fade out (900ms) on the result instead of vanishing with the draft. */}
 					<div data-glow={summarizing ? 'on' : undefined} className="glow -mx-6 rounded-[22px] px-6 py-5 empty:hidden">
 						{summarizing && draft ? (
-							<Streaming text={draft} size={options.textSize} drawing={Boolean(summaries.visualizing[job.id])} />
+							<Streaming text={draft} size={options.textSize} />
 						) : job.summary ? (
 							// The models answer in markdown; render it rather than showing the syntax.
 							<div className={cn('prose prose-neutral text-justify max-w-none dark:prose-invert', textSizeClass[options.textSize])}>
@@ -108,6 +111,8 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 							<p className="rounded-xl bg-error-surface px-4 py-2.5 text-sm text-foreground">{error}</p>
 						) : null}
 					</div>
+
+					{job.summary && !summarizing && summaries.enabled && <AddVisualDialog job={job} />}
 
 					{job.summary && summarizing && !draft && (
 						<p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground">

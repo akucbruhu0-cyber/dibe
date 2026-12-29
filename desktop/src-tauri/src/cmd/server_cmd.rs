@@ -53,7 +53,7 @@ pub fn resolve_server_binary(app_handle: &tauri::AppHandle) -> Result<PathBuf> {
         return Ok(path);
     }
 
-    bail!("vibe-server binary not found")
+    bail!("vibe-server binary not found");
 }
 
 pub fn resolve_ffmpeg_path(app_handle: &tauri::AppHandle) -> Option<PathBuf> {

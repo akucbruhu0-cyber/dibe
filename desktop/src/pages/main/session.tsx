@@ -11,7 +11,7 @@ import { m } from '~/paraglide/messages.js'
 import * as config from '~/lib/config'
 import { pathToNamedPath } from '~/lib/fs'
 import { cleanupPartialDownloads, listInstalledModels, type InstalledModel } from '~/lib/model'
-import { isMine, type RecordErrorPayload, type RecordFinishPayload, type RecordingOrigin } from '~/lib/recording-origin'
+import { isMine, type RecordErrorPayload, type RecordFinishPayload, type RecordingOrigin, type RecordWarningPayload } from '~/lib/recording-origin'
 import { pauseNormalSession, recordingErrorMessage } from '~/lib/recording-session'
 import type { NamedPath, ProjectSource } from '~/lib/types'
 import { useConfirmExit } from '~/lib/use-confirm-exit'
@@ -25,7 +25,7 @@ import { useSummaries, type Summaries } from './hooks/use-summaries'
 import { useTranscribeQueue, type TranscribeQueue } from './hooks/use-transcribe-queue'
 import { useTranscribeWarnings } from './hooks/use-transcribe-warnings'
 import { applyLiveEdits, takeLiveEdits, useLiveTranscript, type LiveView } from './hooks/use-live-transcript'
-import { createRecordingProject, finishedRecording, finishWarningTitle, recoverUnfinishedRecordings } from './recording-project'
+import { createRecordingProject, finishedRecording, recoverUnfinishedRecordings, warnOfRecording } from './recording-project'
 
 /** Recordings that end up as a project here; dictation is handled by the hotkey provider. */
 const PROJECT_RECORDING_ORIGINS: RecordingOrigin[] = ['manual', 'shortcut', 'meeting']
@@ -215,22 +215,37 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 			if (!isMine(payload, PROJECT_RECORDING_ORIGINS)) return
 			recording.setIsRecording(false)
 			setPanel('record')
-			if (payload.warning) toast.warning(finishWarningTitle(payload), { description: payload.warning, position: 'bottom-center' })
+			if (payload.warning) warnOfRecording(payload)
 			const deps = recordingCompletionRef.current
 			// What the reader corrected while it was live is what the project keeps.
 			const edits = takeLiveEdits(payload.sessionId)
 			const liveSegments = payload.liveSegments && applyLiveEdits(payload.liveSegments, edits)
-			await createRecordingProject(finishedRecording({ ...payload, liveSegments }, deps.preference), deps)
+			try {
+				await createRecordingProject(finishedRecording({ ...payload, liveSegments }, deps.preference, edits.size > 0), deps)
+			} catch (error) {
+				// Said out loud: a recording that silently became nothing looks lost.
+				console.error('recording became no project:', error)
+				setErrorModal?.({ log: `${m.recordingNotSaved({ path: payload.path })}\n\n${recordingErrorMessage(error)}`, open: true })
+			}
 		})
 		return () => {
 			unlisten.then((fn) => fn())
 		}
-	}, [recording.setIsRecording])
+	}, [recording.setIsRecording, setErrorModal])
 
 	// A recording the previous run never got to stop (crash, force-quit) is rebuilt by the backend at
 	// launch; each one becomes a project here. It is handed over once, so this must not be cancelled.
 	useEffect(() => {
 		void recoverUnfinishedRecordings(recordingCompletionRef)
+	}, [])
+
+	useEffect(() => {
+		const unlisten: Promise<UnlistenFn> = listen<RecordWarningPayload>('record_warning', ({ payload }) => {
+			if (isMine(payload, PROJECT_RECORDING_ORIGINS)) warnOfRecording(payload)
+		})
+		return () => {
+			unlisten.then((fn) => fn())
+		}
 	}, [])
 
 	useEffect(() => {

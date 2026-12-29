@@ -151,6 +151,32 @@ describe('createClient', () => {
 		expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toMatchObject({ prompt, images: ['iVBO'] })
 	})
 
+	it("puts the system message where each provider reads it, and nothing when there is none", async () => {
+		fetchMock.mockImplementation(async () => streamResponse([]))
+		const body = (call: number) => JSON.parse(fetchMock.mock.calls[call][1].body)
+		await createClient({ ...DEFAULT_AI.connection, platform: 'ollama' }).stream('p', () => {}, [], 'rules')
+		expect(body(0)).toMatchObject({ system: 'rules', prompt: 'p' })
+		await createClient({ ...DEFAULT_AI.connection, platform: 'openai' }).stream('p', () => {}, [], 'rules')
+		expect(body(1).messages).toEqual([
+			{ role: 'system', content: 'rules' },
+			{ role: 'user', content: 'p' },
+		])
+		await createClient({ ...DEFAULT_AI.connection, platform: 'gemini' }).stream('p', () => {}, undefined, 'rules')
+		expect(body(2).messages[0]).toEqual({ role: 'system', content: 'rules' })
+		await createClient({ ...DEFAULT_AI.connection, platform: 'claude' }).stream('p', () => {}, [], 'rules')
+		expect(body(3)).toMatchObject({ system: 'rules', messages: [{ role: 'user', content: 'p' }] })
+
+		fetchMock.mockImplementation(async () => ({ ok: true, json: async () => ({}) }))
+		for (const platform of ['ollama', 'openai', 'gemini', 'claude'] as const) await createClient({ ...DEFAULT_AI.connection, platform }).ask('p')
+		await createClient({ ...DEFAULT_AI.connection, platform: 'claude' }).ask('p', 'rules')
+		const asked = fetchMock.mock.calls.slice(4).map((call) => JSON.parse(call[1].body))
+		for (const sent of asked.slice(0, 4)) {
+			expect(sent.system).toBeUndefined()
+			expect(sent.messages?.[0]?.role ?? 'user').toBe('user')
+		}
+		expect(asked[4].system).toBe('rules')
+	})
+
 	it('turns an error body into a readable message', async () => {
 		fetchMock.mockResolvedValue({ ok: false, status: 401, statusText: 'Unauthorized', text: async () => '{"error":{"message":"bad key"}}' })
 		const result = await testConnection({ ...DEFAULT_AI.connection, platform: 'openai' })

@@ -11,6 +11,7 @@ import { PlaybackRateButton } from '~/components/playback-rate-button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 import { usePlaybackRate } from '~/lib/playback-rate'
 import { cn } from '~/lib/style'
+import { playedPath } from '~/lib/transcripts-store'
 import type { NamedPath } from '~/lib/types'
 import type { Job } from '../hooks/use-transcribe-queue'
 
@@ -61,7 +62,7 @@ export default function PlayerBar({ job }: { job: Job }) {
 	const [currentTime, setCurrentTime] = useState(0)
 	const [duration, setDuration] = useState(Number.NaN)
 
-	const sourcePath = job.path
+	const sourcePath = playedPath(job)
 	const seekable = Number.isFinite(duration) && duration > 0
 
 	// The transcript highlights the line being spoken; it reads the position from these events.

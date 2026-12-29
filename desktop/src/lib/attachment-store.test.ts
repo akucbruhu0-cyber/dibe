@@ -33,6 +33,9 @@ vi.mock('@tauri-apps/plugin-fs', () => {
 	}
 })
 
+// The store announces changes on window; this suite runs in node.
+vi.stubGlobal('window', new EventTarget())
+
 const RECORD = '/documents/DIBE/lesson/transcript.vibe.json'
 const saved = (extra: object = {}) => JSON.stringify({ version: 1, name: 'lesson', segments: [], ...extra })
 

@@ -263,6 +263,10 @@ impl LiveClient {
         };
         let (app, session_id) = (app.clone(), session_id.to_string());
         let emit = move |event: &str, mut payload: Value| {
+            // Sent only on a change, so this is one line per transition, never per push.
+            if event == "live_status" {
+                tracing::info!("live transcription of recording {session_id}: {payload}");
+            }
             if let Some(fields) = payload.as_object_mut() {
                 fields.insert("sessionId".to_string(), session_id.clone().into());
             }

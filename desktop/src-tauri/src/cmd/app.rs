@@ -55,7 +55,11 @@ pub fn get_system_info() -> SystemInfo {
     let mut system = sysinfo::System::new();
     system.refresh_memory();
     system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
-    let cpu_name = system.cpus().first().map(|cpu| cpu.brand().trim().to_string()).unwrap_or_default();
+    let cpu_name = system
+        .cpus()
+        .first()
+        .map(|cpu| cpu.brand().trim().to_string())
+        .unwrap_or_default();
     let cpu_cores = sysinfo::System::physical_core_count()
         .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
         .unwrap_or(0);
@@ -110,18 +114,25 @@ pub fn get_logs(app_handle: tauri::AppHandle) -> Result<String> {
 }
 
 #[tauri::command]
-pub fn is_crashed_recently() -> bool {
-    tracing::debug!("checking path {}", ffmpeg::get_vibe_temp_folder().join("crash.txt").display());
-    ffmpeg::get_vibe_temp_folder().join("crash.txt").exists()
+/// A line from the webview, written to the log file: the webview's console never reaches it otherwise.
+pub fn log_frontend(level: String, message: String) {
+    match level.as_str() {
+        "error" => tracing::error!(target: "vibe::frontend", "{message}"),
+        "warn" => tracing::warn!(target: "vibe::frontend", "{message}"),
+        _ => tracing::info!(target: "vibe::frontend", "{message}"),
+    }
 }
 
 #[tauri::command]
-pub fn rename_crash_file() -> Result<()> {
-    std::fs::rename(
-        ffmpeg::get_vibe_temp_folder().join("crash.txt"),
-        ffmpeg::get_vibe_temp_folder().join("crash.1.txt"),
-    )
-    .context("Can't delete file")
+pub fn is_crashed_recently(app_handle: tauri::AppHandle) -> Result<bool> {
+    Ok(crate::crash::note_path(&app_handle.path().app_config_dir()?).exists())
+}
+
+#[tauri::command]
+/// Once the user was told: the note stays for a bug report, under a name the next launch ignores.
+pub fn rename_crash_file(app_handle: tauri::AppHandle) -> Result<()> {
+    let note = crate::crash::note_path(&app_handle.path().app_config_dir()?);
+    std::fs::rename(&note, note.with_file_name("crash.1.txt")).context("Can't rename the crash file")
 }
 
 #[tauri::command]

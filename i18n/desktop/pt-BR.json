@@ -468,8 +468,6 @@
 	"savedProjects": "Projetos salvos",
 	"deleteAllProjects": "Excluir todos os projetos",
 	"deleteAllProjectsInfo": "Remove {count} projeto(s) salvo(s) da pasta de projetos.",
-	"deleteAllProjectsBody": "Excluir todos os {count} projeto(s) salvo(s)? As transcrições e cópias do áudio serão removidas. Essa ação não pode ser desfeita.",
-	"deleteAllProjectsDone": "{count} projeto(s) excluído(s)",
 	"deleteAllProjectsFailed": "Não foi possível excluir {count} projeto(s)",
 	"noProjectsYet": "Nada salvo ainda",
 	"resizeSidebar": "Redimensionar barra lateral",

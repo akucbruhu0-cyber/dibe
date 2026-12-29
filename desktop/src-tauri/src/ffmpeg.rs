@@ -1,9 +1,8 @@
 use chrono::Local;
-use eyre::{bail, ContextCompat, Result};
+use eyre::{bail, Context, ContextCompat, Result};
 use rand::distr::Alphanumeric;
 use rand::Rng;
-use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use which::which;
 
@@ -69,79 +68,132 @@ pub fn find_ffmpeg_path() -> Option<PathBuf> {
     None
 }
 
-pub fn normalize(input: PathBuf, output: PathBuf, additional_ffmpeg_args: Option<Vec<String>>) -> Result<()> {
+/// ffmpeg, set to overwrite its output and to print errors only. Nothing on its command line comes
+/// from a list file, so a path may hold spaces, quotes or Hebrew.
+fn ffmpeg() -> Result<Command> {
     let ffmpeg_path = find_ffmpeg_path().context("ffmpeg not found")?;
     tracing::debug!("ffmpeg path is {}", ffmpeg_path.display());
-
     let mut cmd = Command::new(ffmpeg_path);
-    let cmd = cmd.stderr(Stdio::piped()).args([
-        "-i",
-        input.to_str().context("tostr")?,
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        "-c:a",
-        "pcm_s16le",
-    ]);
-
-    cmd.args(additional_ffmpeg_args.unwrap_or_default());
-
-    cmd.args([output.to_str().context("tostr")?, "-hide_banner", "-y", "-loglevel", "error"]);
-
-    tracing::debug!("cmd: {:?}", cmd);
-
-    let cmd = cmd.stdin(Stdio::null());
-
+    cmd.args(["-hide_banner", "-y", "-loglevel", "error"]);
     #[cfg(windows)]
-    let cmd = cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    Ok(cmd)
+}
 
-    let mut pid = cmd.spawn()?;
-    if !pid.wait()?.success() {
-        let mut stderr_output = String::new();
-        if let Some(ref mut stderr) = pid.stderr {
-            stderr.take(1000).read_to_string(&mut stderr_output)?;
-        }
-        bail!("unable to convert file: {:?} args: {:?}", stderr_output, cmd.get_args());
-    }
-
-    if !output.exists() {
-        bail!("seems like ffmpeg failed for some reason. output not exists")
+/// Runs `cmd` to its end; what it printed is in the error when it fails.
+fn run(mut cmd: Command) -> Result<()> {
+    tracing::debug!("cmd: {:?}", cmd);
+    // `output` reads the pipes while it waits: a program that fills one nobody reads never ends.
+    let output = cmd.stdin(Stdio::null()).output()?;
+    if !output.status.success() {
+        let printed = String::from_utf8_lossy(&output.stderr);
+        let reason: String = printed.trim().chars().take(1000).collect();
+        bail!("{} ({}) args: {:?}", reason, output.status, cmd.get_args());
     }
     Ok(())
 }
 
-pub fn merge_wav_files(a: PathBuf, b: PathBuf, dst: PathBuf) -> Result<()> {
-    let ffmpeg_path = find_ffmpeg_path().context("ffmpeg not found")?;
-    let output = dst.to_str().context("tostr")?;
+pub fn normalize(input: PathBuf, output: PathBuf, additional_ffmpeg_args: Option<Vec<String>>) -> Result<()> {
+    let mut cmd = ffmpeg()?;
+    cmd.arg("-i").arg(&input);
+    cmd.args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"]);
+    cmd.args(additional_ffmpeg_args.unwrap_or_default());
+    cmd.arg(&output);
+    run(cmd).context("unable to convert file")?;
 
-    let mut cmd = Command::new(ffmpeg_path);
-    cmd.args([
-        "-i",
-        a.to_str().context("tostr")?,
-        "-i",
-        b.to_str().context("tostr")?,
-        "-filter_complex",
+    if !output.exists() {
+        bail!("seems like ffmpeg failed for some reason. output not exists");
+    }
+    Ok(())
+}
+
+/// The filter graph that joins each device's parts end to end (`parts` files per device, the inputs
+/// in that order) and mixes the devices.
+fn mix_graph(parts: &[usize]) -> String {
+    let (mut chains, mut devices, mut next_input) = (Vec::new(), String::new(), 0);
+    for (device, &count) in parts.iter().enumerate() {
+        let inputs: String = (next_input..next_input + count).map(|input| format!("[{input}:a]")).collect();
+        next_input += count;
+        if count == 1 {
+            devices += &inputs;
+        } else {
+            chains.push(format!("{inputs}concat=n={count}:v=0:a=1[d{device}]"));
+            devices += &format!("[d{device}]");
+        }
+    }
+    let mix = match parts.len() {
+        1 => "anull".to_string(),
         // amix averages by default, which costs 6 dB on a two-input mix, and `-ac 2` used to
         // add another 3 dB of mono->stereo rematrix on top -- 9 dB thrown away on every
         // recording that had system audio selected. Sum instead, and let normalize() do the
         // single downmix to mono rather than producing stereo here just to collapse it later.
         // Summing can clip when the mic and the meeting are both loud, so cap the peaks.
-        "amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.97",
-        output,
-        "-hide_banner",
-        "-y",
-        "-loglevel",
-        "error",
-    ])
-    .stdin(Stdio::null());
+        count => format!("amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.97"),
+    };
+    chains.push(format!("{devices}{mix}"));
+    chains.join(";")
+}
 
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+/// Makes one WAV, `dst`, of a recording: every device's files joined in order, the devices mixed.
+pub fn merge_wav_files(devices: &[Vec<PathBuf>], dst: &Path) -> Result<()> {
+    let mut cmd = ffmpeg()?;
+    for file in devices.iter().flatten() {
+        cmd.arg("-i").arg(file);
+    }
+    let parts: Vec<usize> = devices.iter().map(Vec::len).collect();
+    cmd.arg("-filter_complex").arg(mix_graph(&parts));
+    // A WAV ends at 4 GiB, about 6 h of what comes out here; RF64 is what ffmpeg reads back beyond it.
+    cmd.args(["-rf64", "auto"]).arg(dst);
+    run(cmd).context("unable to merge files")?;
 
-    let mut pid = cmd.spawn()?;
-    if !pid.wait()?.success() {
-        bail!("unable to merge files");
+    if !dst.exists() {
+        bail!("ffmpeg merged the files into nothing");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chatty_ffmpeg_is_read_while_it_runs_and_its_error_is_cut_between_letters() {
+        // More than a pipe holds (64 KiB): nobody reading it leaves the program stuck in a write.
+        let mut chatty = Command::new("sh");
+        chatty.args([
+            "-c",
+            "printf 'a' >&2; i=0; while [ $i -lt 9000 ]; do printf 'שגיאה ' >&2; i=$((i+1)); done; exit 1",
+        ]);
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(run(chatty).expect_err("exit code 1").to_string()));
+
+        let error = finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("never came back");
+
+        assert!(error.contains("שגיאה"), "{error}");
+        assert!(!error.contains('\u{fffd}'), "a letter was cut in half: {error}");
+        assert!(error.chars().count() < 1_500, "the whole output is no message");
+    }
+
+    #[test]
+    fn a_failed_merge_says_why() {
+        let dir = std::env::temp_dir().join(format!("vibe-merge-why-{}", random_string(8)));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let broken = dir.join("broken.wav");
+        std::fs::write(&broken, "not audio").expect("write");
+
+        let error = merge_wav_files(&[vec![broken.clone()], vec![broken]], &dir.join("out.wav")).expect_err("not audio");
+
+        assert!(format!("{error:#}").contains("Invalid data"), "{error:#}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_devices_parts_are_joined_before_the_devices_are_mixed() {
+        assert_eq!(mix_graph(&[2]), "[0:a][1:a]concat=n=2:v=0:a=1[d0];[d0]anull");
+        assert!(mix_graph(&[1, 1]).starts_with("[0:a][1:a]amix=inputs=2:"));
+        assert!(mix_graph(&[1, 3]).starts_with("[1:a][2:a][3:a]concat=n=3:v=0:a=1[d1];[0:a][d1]amix=inputs=2:"));
+    }
 }

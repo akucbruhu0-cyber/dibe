@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ASK_VISUALS, markedVisual, mergeVisuals, parseVisual, summaryTemplate, TABLE_RULE, VISUAL_PROMPT, withVisualMarks, visualDirection, visualKind, visualsApply, visualsAsMarkdown, type Visual } from './visuals'
+import { markedVisual, parseVisual, withVisualMarks, visualDirection, visualKind, visualsApply, visualsAsMarkdown, type Visual } from './visuals'
 import { parseMarkdown } from './markdown-blocks'
 
 /** The same cases as android/.../VisualTest.kt, so both apps read a summary the same way. */
@@ -17,6 +17,29 @@ describe('visuals', () => {
 		const flow = parseVisual('flow', 'title: אבולוציה\nתגובה פיזיולוגית -> הבעת רגש (פחד/הפתעה)\nהבעת רגש -> ביטוי כנות\nהבעת רגש -> סמן העצמה')
 		expect(flow).toMatchObject({ layers: [['תגובה פיזיולוגית'], ['הבעת רגש (פחד/הפתעה)'], ['ביטוי כנות', 'סמן העצמה']] })
 		expect((parseVisual('flow', 'A -> B\nB -> A') as Extract<Visual, { kind: 'flow' }>).layers.flat()).toHaveLength(2)
+	})
+
+	it('reads branches with labels, and arrows back to an earlier step', () => {
+		const flow = parseVisual('flow', 'Q? -> [yes] A\nQ? → [no] B\nA -> Done\nB -> [again] Q?') as Extract<Visual, { kind: 'flow' }>
+		expect(flow.layers).toEqual([['Q?'], ['A', 'B'], ['Done']])
+		expect(flow.edges).toEqual([
+			{ from: 'Q?', to: 'A', label: 'yes', back: false },
+			{ from: 'Q?', to: 'B', label: 'no', back: false },
+			{ from: 'A', to: 'Done', label: '', back: false },
+			{ from: 'B', to: 'Q?', label: 'again', back: true },
+		])
+		expect(visualsAsMarkdown('```dibe:flow\nQ? -> [yes] A\nQ? -> [no] B\nB -> [again] Q?\n```')).toBe(
+			'1. Q?\n2. A · B\n  - yes → A\n  - no → B\n  - B: ↩ again: Q?',
+		)
+	})
+
+	it('still reads an old two-step flow without labels', () => {
+		expect(parseVisual('flow', 'title: ישן\nא -> ב')).toEqual({
+			kind: 'flow',
+			title: 'ישן',
+			layers: [['א'], ['ב']],
+			edges: [{ from: 'א', to: 'ב', label: '', back: false }],
+		})
 	})
 
 	it('reads trees and timelines', () => {
@@ -40,35 +63,9 @@ describe('visuals', () => {
 		expect(visualDirection(parseVisual('chart', 'English | 1')!)).toBe('ltr')
 	})
 
-	it('places each visual at the end of its section', () => {
-		const summary = 'פתיחה.\n\n### גישות מרכזיות\n\n- אחת\n\n### **תובנות**\n\n- שתיים'
-		const answer =
-			'Sure!\n```dibe:chart\nafter: גישות מרכזיות\ntitle: ה\nא | 1\n```\n```dibe:flow\nafter: תובנות\nא -> ב\n```\n```dibe:timeline\nafter: אין כזו\nמחר | משהו\n```'
-		const merged = mergeVisuals(summary, answer)
-		const chart = merged.indexOf('```dibe:chart')
-		expect(chart).toBeGreaterThan(merged.indexOf('- אחת'))
-		expect(chart).toBeLessThan(merged.indexOf('### **תובנות**'))
-		expect(merged.indexOf('```dibe:flow')).toBeGreaterThan(merged.indexOf('- שתיים'))
-		expect(merged.endsWith('מחר | משהו\n```')).toBe(true)
-		expect(merged).not.toContain('after:')
-		expect(merged).not.toContain('Sure!')
-		// A block still being written is left out until it closes.
-		expect(mergeVisuals(summary, '```dibe:chart\nafter: תובנות\nא | 1')).toBe(summary)
-	})
-
-	it('places a visual under a bold-only heading, and reads Hebrew tree ids', () => {
-		const summary = '**סקירה:**\n\nטקסט.\n\n**החלטות**\n\n- אחת'
-		const merged = mergeVisuals(summary, '```dibe:flow\nafter: סקירה\nא -> ב\n```')
-		expect(merged.indexOf('```dibe:flow')).toBeLessThan(merged.indexOf('**החלטות**'))
+	it('reads Hebrew tree ids', () => {
 		const tree = parseVisual('tree', 'התחלה::לבחור?\n- כן => אישור\n\nאישור::ממשיכים')
 		expect(tree?.kind === 'tree' && tree.nodes['התחלה'].choices).toEqual([['כן', 'אישור']])
-	})
-
-	it('asks for tables in summaries and answers, never for comparison cards', () => {
-		expect(summaryTemplate('Write a concise summary of this transcript')).toBe(`${TABLE_RULE}\n\nWrite a concise summary of this transcript`)
-		expect(summaryTemplate('Output only…\n\nTranslate this transcript into {language}')).toBe('Output only…\n\nTranslate this transcript into {language}')
-		for (const prompt of [VISUAL_PROMPT, ASK_VISUALS]) expect(prompt).not.toMatch(/dibe:compare|comparison block/)
-		expect(ASK_VISUALS).toContain('use a Markdown table.')
 	})
 
 	it('writes visuals out for exports, and splits them for drawing', () => {

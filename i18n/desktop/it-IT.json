@@ -468,8 +468,6 @@
 	"savedProjects": "Progetti salvati",
 	"deleteAllProjects": "Elimina tutti i progetti",
 	"deleteAllProjectsInfo": "Rimuove {count} progetto/i salvato/i dalla cartella dei progetti.",
-	"deleteAllProjectsBody": "Eliminare tutti i {count} progetto/i salvato/i? Le trascrizioni e le copie dell'audio verranno rimosse. Questa azione non può essere annullata.",
-	"deleteAllProjectsDone": "{count} progetto/i eliminato/i",
 	"deleteAllProjectsFailed": "Impossibile eliminare {count} progetto/i",
 	"noProjectsYet": "Ancora nulla di salvato",
 	"resizeSidebar": "Ridimensiona la barra laterale",

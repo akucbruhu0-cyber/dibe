@@ -2,18 +2,21 @@ import * as pathApi from '@tauri-apps/api/path'
 import * as fs from '@tauri-apps/plugin-fs'
 import type { Segment, SpeakerNames } from './transcript'
 import { parseMeeting, type Meeting } from './calendar'
+import { basename, extensionOf, keptStampOf, parentOf, parseStamp, stamp, toFileStem } from './transcript-names'
+import { moveToTrash } from './trash'
 
 /**
  * Transcript persistence.
  *
  * The store is *a folder of project folders*: `Documents/DIBE/<name>-<yyyyMMdd-HHmmss>/` holding
  * `transcript.vibe.json` next to a copy of the media it was transcribed from (`audio.<ext>`), so a
- * saved transcript stays playable even after the original file moves or is deleted.
+ * saved transcript stays playable even after the original file moves or is deleted. With audio
+ * processing on, `processed-<id>.wav` is there too: `processedAudioFile`.
  *
  * There is no index and no database — listing scans the store and derives the display name and
  * creation date from the folder name, so the list never has to read (and parse) every transcript.
- * Legacy flat saves (`Documents/DIBE/<name>-<stamp>.vibe.json`) are still listed, read, renamed and
- * deleted in place; only new saves use project folders.
+ * Legacy flat saves (`Documents/DIBE/<name>-<stamp>.vibe.json`) are still listed, read and
+ * renamed in place; only new saves use project folders. A deleted project waits in the trash (trash.ts).
  *
  * Every operation here is best-effort: failures are logged and reported as null/empty so a broken
  * disk, a missing folder or a corrupt file can never break the transcription flow.
@@ -37,6 +40,8 @@ export interface TranscriptRecord {
 	modelPath?: string | null
 	/** Filename of the media copy inside the project folder, relative to it (e.g. `audio.mp3`). */
 	audioFile?: string
+	/** The copy after audio processing, beside it: what `segments` were heard in, so what is played with them. */
+	processedAudioFile?: string
 	segments: Segment[]
 	/** Names the user gave the diarized speakers, by zero-based speaker index. */
 	speakerNames?: SpeakerNames
@@ -48,6 +53,13 @@ export interface TranscriptRecord {
 	meeting?: Meeting
 	/** Files attached for the AI to read, copied into the project folder. */
 	attachments?: StoredAttachment[]
+}
+
+/** A new value, or how to make it from the one that is there now, for a change that took a while to arrive. */
+export type Change<T> = T | ((current: T) => T)
+
+export function changed<T>(change: Change<T>, current: T): T {
+	return typeof change === 'function' ? (change as (current: T) => T)(current) : change
 }
 
 /** Kept in step with Android's record. */
@@ -113,69 +125,21 @@ export interface SaveTranscriptInput {
 	modelPath?: string | null
 	createdAt?: Date
 	meeting?: Meeting
+	/** The processed copy the segments were heard in; it moves into the project. */
+	processedPath?: string
 }
 
 export interface SaveTranscriptResult {
 	recordPath: string
 	/** Stable playback path: the project media copy when one was made, otherwise the source. */
 	mediaPath: string
+	/** The project's processed copy, relative to its folder like `processedAudioFile`. */
+	processedFile?: string
 }
 
-function pad(value: number, length = 2) {
-	return String(value).padStart(length, '0')
-}
-
-/** `yyyyMMdd-HHmmss` in local time — sortable and readable in the file manager. */
-function stamp(date: Date) {
-	return (
-		`${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` + `-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
-	)
-}
-
-const stampPattern = /-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/
-
-function parseStamp(stem: string): { name: string; createdAt: Date } {
-	const match = stem.match(stampPattern)
-	if (!match) return { name: stem, createdAt: new Date(0) }
-	const [, year, month, day, hours, minutes, seconds] = match
-	const createdAt = new Date(Number(year), Number(month) - 1, Number(day), Number(hours), Number(minutes), Number(seconds))
-	return {
-		name: stem.slice(0, match.index) || stem,
-		createdAt: Number.isNaN(createdAt.getTime()) ? new Date(0) : createdAt,
-	}
-}
-
-/** Strip the extension and anything a file system would object to. */
-function toFileStem(name: string) {
-	const withoutExtension = name.replace(/\.[^./\\]+$/, '')
-	const cleaned = withoutExtension
-		.replace(/[/\\?%*:|"<>]/g, '-')
-		// eslint-disable-next-line no-control-regex
-		.replace(/[\u0000-\u001f]/g, '')
-		.replace(/\s+/g, ' ')
-		.trim()
-		.replace(/^\.+/, '')
-	return (cleaned || 'transcript').slice(0, 120)
-}
-
-/** Last path segment, for both posix and windows separators. */
-function basename(path: string) {
-	return path.split(/[/\\]/).pop() ?? path
-}
-
-/** Containing folder of a path, or `''` when there is none. */
-function parentOf(path: string) {
-	const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-	return index > 0 ? path.slice(0, index) : ''
-}
-
-/** Lowercase-free extension of a filename, without the dot; `''` when it has none. */
-function extensionOf(path: string) {
-	const name = basename(path)
-	const dot = name.lastIndexOf('.')
-	if (dot <= 0) return ''
-	const extension = name.slice(dot + 1)
-	return /^[A-Za-z0-9]{1,10}$/.test(extension) ? extension : ''
+/** What is played beside a transcript: the processed copy in its project, else the media itself. */
+export function playedPath({ path, savedPath, processedFile }: { path: string; savedPath?: string; processedFile?: string }): string {
+	return savedPath && processedFile ? savedPath.slice(0, -basename(savedPath).length) + processedFile : path
 }
 
 /** A project save is a `transcript.vibe.json` inside its own folder; anything else is legacy flat. */
@@ -293,6 +257,20 @@ async function copySourceMedia(projectFolder: string, sourcePath: string): Promi
 	return { audioFile, path: target }
 }
 
+/** Moves the processed copy into the project. Never throws: without it the media itself is played. */
+async function takeProcessed(projectFolder: string, processedPath?: string): Promise<string | undefined> {
+	if (!processedPath) return undefined
+	const file = basename(processedPath)
+	try {
+		await fs.copyFile(processedPath, await pathApi.join(projectFolder, file))
+	} catch (error) {
+		console.warn('failed to keep the processed audio:', processedPath, error)
+		return undefined
+	}
+	await fs.remove(processedPath).catch((error) => console.warn('failed to remove the staged processed audio:', processedPath, error))
+	return file
+}
+
 /**
  * Write one transcript into the store as a project folder holding the record and a copy of its
  * media.
@@ -326,9 +304,11 @@ export async function saveTranscript(input: SaveTranscriptInput): Promise<SaveTr
 		}
 		if (input.moveSourceMedia && !media) throw new Error(`DIBE-created media has no usable extension: ${input.sourcePath}`)
 
+		const processedFile = await takeProcessed(projectFolder, input.processedPath)
 		const record: TranscriptRecord = {
 			...baseRecord,
 			...(media ? { audioFile: media.audioFile } : {}),
+			...(processedFile ? { processedAudioFile: processedFile } : {}),
 			...(input.moveSourceMedia && media ? { sourcePath: media.path } : {}),
 		}
 		await writeRecordAtomic(target, record)
@@ -341,7 +321,7 @@ export async function saveTranscript(input: SaveTranscriptInput): Promise<SaveTr
 				console.warn('failed to remove staged media after publishing its project:', input.sourcePath, error)
 			}
 		}
-		return { recordPath: target, mediaPath: media?.path ?? input.sourcePath }
+		return { recordPath: target, mediaPath: media?.path ?? input.sourcePath, processedFile }
 	} catch (error) {
 		console.warn('failed to save transcript:', error)
 		if (projectFolder) await removeFolderBestEffort(projectFolder)
@@ -399,6 +379,7 @@ export async function readTranscript(path: string): Promise<TranscriptRecord | n
 			language: typeof parsed.language === 'string' ? parsed.language : undefined,
 			modelPath: typeof parsed.modelPath === 'string' ? parsed.modelPath : null,
 			audioFile: typeof parsed.audioFile === 'string' && parsed.audioFile ? basename(parsed.audioFile) : undefined,
+			processedAudioFile: typeof parsed.processedAudioFile === 'string' && parsed.processedAudioFile ? basename(parsed.processedAudioFile) : undefined,
 			segments: parsed.segments.filter(
 				(segment): segment is Segment => typeof segment === 'object' && segment !== null && typeof (segment as Segment).text === 'string',
 			),
@@ -417,12 +398,12 @@ export async function readTranscript(path: string): Promise<TranscriptRecord | n
 /**
  * Absolute path of the media copy stored beside a record, when the project folder still has one.
  * Legacy flat saves (and records whose copy was deleted) resolve to null — the caller falls back to
- * `record.sourcePath`.
+ * `record.sourcePath`. `file` asks for another of the project's files, the processed copy.
  */
-export async function resolveProjectAudio(jsonPath: string, record: TranscriptRecord): Promise<string | null> {
+export async function resolveProjectAudio(jsonPath: string, record: TranscriptRecord, file = record.audioFile): Promise<string | null> {
 	try {
-		if (!record.audioFile) return null
-		const audioPath = await pathApi.join(await pathApi.dirname(jsonPath), record.audioFile)
+		if (!file) return null
+		const audioPath = await pathApi.join(await pathApi.dirname(jsonPath), file)
 		return (await fs.exists(audioPath)) ? audioPath : null
 	} catch (error) {
 		console.warn('failed to resolve the transcript media copy:', jsonPath, error)
@@ -430,61 +411,91 @@ export async function resolveProjectAudio(jsonPath: string, record: TranscriptRe
 	}
 }
 
+// ponytail: one line for the whole store; one per project if saves ever wait on each other.
+let writes: Promise<unknown> = Promise.resolve()
+/** One change to the store at a time: a change reads the whole record and writes it back, so two at once lose one. */
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+	const next = writes.then(work, work)
+	writes = next.catch(() => {})
+	return next
+}
+
+/** Where a rename moved a record, by the path it had. A summary can take minutes and still hold the old one. */
+const movedTo = new Map<string, string>()
+
+function currentPath(path: string): string {
+	const next = movedTo.get(path)
+	return next ? currentPath(next) : path
+}
+
+const firstPaths = new Map<string, string>()
+
+/** The path a project had when this session first saw it: what is running for it is known by that, through every rename. */
+export const firstPath = (path: string) => firstPaths.get(path) ?? path
+
 /**
- * Rewrite the segments of an already stored transcript, keeping every other field untouched.
- * Used by inline editing, which changes text only.
- * @returns whether the file now holds the new segments (never throws).
+ * Changes the given fields of a stored transcript and keeps every other one as it is on disk now.
+ * @returns whether the file holds the change (never throws).
  */
-export async function updateTranscriptSegments(path: string, segments: Segment[]): Promise<boolean> {
-	try {
-		const record = await readTranscript(path)
-		if (!record) return false
-		await writeRecordAtomic(path, { ...record, segments })
-		return true
-	} catch (error) {
-		console.warn('failed to update transcript segments:', path, error)
-		return false
-	}
+function updateRecord(path: string, change: (record: TranscriptRecord) => Partial<TranscriptRecord>): Promise<boolean> {
+	return inTurn(async () => {
+		const target = currentPath(path)
+		try {
+			const record = await readTranscript(target)
+			if (!record) return false
+			await writeRecordAtomic(target, { ...record, ...change(record) })
+			return true
+		} catch (error) {
+			console.warn('failed to update transcript:', target, error)
+			return false
+		}
+	})
 }
 
-/** Store the speaker names alongside an already saved transcript. @returns whether it was written. */
-export async function updateTranscriptSpeakerNames(path: string, speakerNames: SpeakerNames): Promise<boolean> {
-	try {
-		const record = await readTranscript(path)
-		if (!record) return false
-		await writeRecordAtomic(path, { ...record, speakerNames })
-		return true
-	} catch (error) {
-		console.warn('failed to update transcript speaker names:', path, error)
-		return false
-	}
+/** Store edited segments. */
+export const updateTranscriptSegments = (path: string, segments: Segment[]) => updateRecord(path, () => ({ segments }))
+
+/**
+ * Store a new transcription over the one there is, with the processed copy it was heard in, or none.
+ * The copy of the previous one goes: its times and these segments may not agree.
+ * @returns the project's processed copy, or null when nothing was written (never throws).
+ */
+export function updateTranscription(path: string, segments: Segment[], processedPath?: string): Promise<{ processedFile?: string } | null> {
+	return inTurn(async () => {
+		const target = currentPath(path)
+		try {
+			const record = await readTranscript(target)
+			if (!record) return null
+			const folder = await pathApi.dirname(target)
+			// A legacy save has no folder of its own to keep it in.
+			const processedFile = isProjectRecordPath(target) ? await takeProcessed(folder, processedPath) : undefined
+			await writeRecordAtomic(target, { ...record, segments, processedAudioFile: processedFile })
+			if (record.processedAudioFile && record.processedAudioFile !== processedFile) {
+				await fs
+					.remove(await pathApi.join(folder, record.processedAudioFile))
+					.catch((error) => console.warn('failed to remove the old processed audio:', target, error))
+			}
+			return { processedFile }
+		} catch (error) {
+			console.warn('failed to store the transcription:', target, error)
+			return null
+		}
+	})
 }
 
-/** Store the question-and-answer thread alongside an already saved transcript. */
-export async function updateTranscriptThread(path: string, thread: AiThreadEntry[]): Promise<boolean> {
-	try {
-		const record = await readTranscript(path)
-		if (!record) return false
-		await writeRecordAtomic(path, { ...record, thread: thread.length > 0 ? thread : undefined })
-		return true
-	} catch (error) {
-		console.warn('failed to update transcript thread:', path, error)
-		return false
-	}
-}
+/** Store the speaker names alongside an already saved transcript. */
+export const updateTranscriptSpeakerNames = (path: string, speakerNames: SpeakerNames) => updateRecord(path, () => ({ speakerNames }))
+
+/** Store the question-and-answer thread, or change the stored one, alongside an already saved transcript. */
+export const updateTranscriptThread = (path: string, thread: Change<AiThreadEntry[]>) =>
+	updateRecord(path, (record) => {
+		const next = changed(thread, record.thread ?? [])
+		return { thread: next.length > 0 ? next : undefined }
+	})
 
 /** Store the list of attached files alongside an already saved transcript. */
-export async function updateTranscriptAttachments(path: string, attachments: StoredAttachment[]): Promise<boolean> {
-	try {
-		const record = await readTranscript(path)
-		if (!record) return false
-		await writeRecordAtomic(path, { ...record, attachments: attachments.length > 0 ? attachments : undefined })
-		return true
-	} catch (error) {
-		console.warn('failed to update transcript attachments:', path, error)
-		return false
-	}
-}
+export const updateTranscriptAttachments = (path: string, attachments: StoredAttachment[]) =>
+	updateRecord(path, () => ({ attachments: attachments.length > 0 ? attachments : undefined }))
 
 const summaryFlags = new Map<string, Promise<boolean>>()
 
@@ -501,19 +512,13 @@ export function hasSummary(path: string): Promise<boolean> {
 	return flag
 }
 
-/** Store the AI summary alongside an already saved transcript. @returns whether it was written. */
-export async function updateTranscriptSummary(path: string, summary: string): Promise<boolean> {
-	try {
-		const record = await readTranscript(path)
-		if (!record) return false
-		await writeRecordAtomic(path, { ...record, summary })
-		summaryFlags.set(path, Promise.resolve(summary.trim().length > 0))
-		notifyTranscriptsChanged()
-		return true
-	} catch (error) {
-		console.warn('failed to update transcript summary:', path, error)
-		return false
-	}
+/** Store the AI summary, or change the stored one, alongside an already saved transcript. @returns whether it was written. */
+export async function updateTranscriptSummary(path: string, summary: Change<string>): Promise<boolean> {
+	let next = ''
+	if (!(await updateRecord(path, (record) => ({ summary: (next = changed(summary, record.summary ?? '')) })))) return false
+	summaryFlags.set(currentPath(path), Promise.resolve(next.trim().length > 0))
+	notifyTranscriptsChanged()
+	return true
 }
 
 /**
@@ -521,16 +526,20 @@ export async function updateTranscriptSummary(path: string, summary: string): Pr
  * Only the project's own copy goes; an imported original elsewhere is the user's and is never touched.
  * Nothing in the record points at the deleted file afterwards. @returns whether it was done.
  */
-export async function deleteProjectAudio(path: string): Promise<boolean> {
+export const deleteProjectAudio = (path: string) => inTurn(() => deleteAudio(currentPath(path)))
+
+async function deleteAudio(path: string): Promise<boolean> {
 	try {
 		const record = await readTranscript(path)
-		if (!record?.audioFile) return false
-		const audioPath = await pathApi.join(await pathApi.dirname(path), record.audioFile)
+		const files = [record?.audioFile, record?.processedAudioFile].filter((file) => file !== undefined)
+		if (!record || !files.length) return false
+		const folder = await pathApi.dirname(path)
+		const audioPaths = await Promise.all(files.map((file) => pathApi.join(folder, file)))
 		// A DIBE recording's source is the copy itself.
-		const sourcePath = record.sourcePath === audioPath ? '' : record.sourcePath
-		await writeRecordAtomic(path, { ...record, audioFile: undefined, sourcePath })
+		const sourcePath = audioPaths.includes(record.sourcePath) ? '' : record.sourcePath
+		await writeRecordAtomic(path, { ...record, audioFile: undefined, processedAudioFile: undefined, sourcePath })
 		// The record goes first: a file it no longer names is only clutter, one it names and lacks is a broken project.
-		await fs.remove(audioPath)
+		for (const audioPath of audioPaths) if (await fs.exists(audioPath)) await fs.remove(audioPath)
 		return true
 	} catch (error) {
 		console.warn('failed to delete project audio:', path, error)
@@ -548,22 +557,22 @@ export function notifyTranscriptsChanged() {
 	window.dispatchEvent(new CustomEvent(TRANSCRIPTS_CHANGED_EVENT))
 }
 
-/**
- * Remove one transcript: the whole project folder (media copy included) for project saves, the
- * single file for legacy ones. Returns whether it is gone.
- */
+/** Sent with the path of each project that went to the trash, so that whatever shows it can let go. */
+export const TRANSCRIPT_DELETED_EVENT = 'vibe:transcript-deleted'
+
+/** Into the trash of the folder the project sits in: the whole project folder, or a legacy file. */
+async function trashTranscript(path: string) {
+	const entry = isProjectRecordPath(path) ? parentOf(path) : path
+	const moved = await moveToTrash(path, parentOf(entry) || (await transcriptsFolder()))
+	if (moved) window.dispatchEvent(new CustomEvent(TRANSCRIPT_DELETED_EVENT, { detail: path }))
+	return moved
+}
+
+/** Move one transcript to the trash, where it waits a day (see trash.ts). Returns whether it left Recents. */
 export async function deleteTranscript(path: string): Promise<boolean> {
-	try {
-		if (isProjectRecordPath(path)) {
-			await fs.remove(await pathApi.dirname(path), { recursive: true })
-			return true
-		}
-		await fs.remove(path)
-		return true
-	} catch (error) {
-		console.warn('failed to delete transcript:', path, error)
-		return false
-	}
+	const moved = await trashTranscript(path)
+	if (moved) notifyTranscriptsChanged()
+	return moved
 }
 
 /**
@@ -575,15 +584,10 @@ export async function deleteAllTranscripts(projectsPath?: string | null): Promis
 	const entries = await listTranscripts(projectsPath)
 	let deleted = 0
 	for (const entry of entries) {
-		if (await deleteTranscript(entry.path)) deleted++
+		// One change event for the lot, sent by the caller.
+		if (await trashTranscript(entry.path)) deleted++
 	}
 	return { deleted, failed: entries.length - deleted }
-}
-
-/** The stamp suffix of a folder/file stem, or a fresh one when the old name carries none. */
-function keptStampOf(stem: string) {
-	const match = stem.match(stampPattern)
-	return match ? stem.slice(match.index) : `-${stamp(new Date())}`
 }
 
 /**
@@ -591,7 +595,20 @@ function keptStampOf(stem: string) {
  * file) to one carrying the new name while keeping the original timestamp stamp.
  * @returns the new entry, or null on failure (never throws).
  */
-export async function renameTranscript(path: string, newName: string): Promise<TranscriptEntry | null> {
+export function renameTranscript(path: string, newName: string): Promise<TranscriptEntry | null> {
+	return inTurn(async () => {
+		const from = currentPath(path)
+		const renamed = await rename(from, newName)
+		if (renamed && renamed.path !== from) {
+			movedTo.delete(renamed.path) // Renamed back to a name it had: that path is a real one again.
+			movedTo.set(from, renamed.path)
+			firstPaths.set(renamed.path, firstPath(from))
+		}
+		return renamed
+	})
+}
+
+async function rename(path: string, newName: string): Promise<TranscriptEntry | null> {
 	try {
 		const record = await readTranscript(path)
 		if (!record) return null
@@ -668,4 +685,14 @@ export async function renameTranscript(path: string, newName: string): Promise<T
 		console.warn('failed to rename transcript:', path, error)
 		return null
 	}
+}
+
+/** Rename from a list: a project open in the session renames through its job, so the job follows the new path. */
+export async function renameEntry(
+	queue: { jobs: { id: string; savedPath?: string }[]; renameJob: (jobId: string, name: string) => Promise<boolean> },
+	path: string,
+	newName: string,
+): Promise<boolean> {
+	const job = queue.jobs.find((candidate) => candidate.savedPath === path)
+	return job ? queue.renameJob(job.id, newName) : Boolean(await renameTranscript(path, newName))
 }

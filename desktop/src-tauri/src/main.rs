@@ -6,6 +6,7 @@ mod cli;
 mod cmd;
 mod config;
 mod config_watcher;
+mod crash;
 mod diagnostics;
 mod dictation_indicator;
 mod error;
@@ -56,6 +57,12 @@ async fn main() -> Result<()> {
         .setup(|app| {
             setup::setup(app)?;
             Ok(())
+        })
+        // A page load of the main window mid-recording means the UI forgot the recording it showed.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" {
+                tracing::info!("main window page load {:?}: {}", payload.event(), payload.url());
+            }
         })
         .plugin(
             tauri_plugin_window_state::Builder::default()
@@ -120,6 +127,7 @@ async fn main() -> Result<()> {
             cmd::app::is_online,
             cmd::files::get_path_dst,
             cmd::app::get_logs,
+            cmd::app::log_frontend,
             cmd::files::open_path,
             cmd::files::get_save_path,
             cmd::files::get_argv,
@@ -131,6 +139,7 @@ async fn main() -> Result<()> {
             cmd::audio::pause_record,
             cmd::audio::take_recovered_recordings,
             cmd::audio::forget_recovered,
+            cmd::audio::project_of_recording,
             cmd::app::get_models_folder,
             cmd::app::get_logs_folder,
             cmd::app::show_log_path,

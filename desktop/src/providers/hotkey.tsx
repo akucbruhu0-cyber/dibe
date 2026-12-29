@@ -19,6 +19,7 @@ import * as transcript from '~/lib/transcript'
 import { usePreferenceProvider } from '~/providers/preference'
 import { m } from '~/paraglide/messages.js'
 import { hideDictationIndicator, showDictationIndicator } from '~/lib/dictation-indicator'
+import { audioOptions } from '~/lib/audio-processing'
 import * as config from '~/lib/config'
 
 // Lives in lib/config so modules without a React dependency (the agent skill) can read the default.
@@ -189,6 +190,7 @@ export function HotkeyProvider({ children }: { children: ReactNode }) {
 					path,
 					...withoutUnsupportedOptions(preferenceRef.current.modelOptions, preferenceRef.current.modelMetadata?.capabilities),
 					...(requiresVad ? { vad_model: `${modelsFolder}/${config.vadModelFilename}` } : {}),
+					...audioOptions(preferenceRef.current.ffmpegOptions),
 				}
 				const res: transcript.Transcript = await invoke('transcribe', { options })
 				let resultText = transcript.asText(res.segments, m.speakerPrefix())

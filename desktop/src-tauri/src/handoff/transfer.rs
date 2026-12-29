@@ -4,18 +4,21 @@
 //! The endpoint that accepts these connections lives in the parent module, and
 //! the transcribe op itself in [`super::transcribe`]; this module is the wire.
 
-use std::path::PathBuf;
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
 
-use eyre::{bail, Result};
+use eyre::Result;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use tauri::{Emitter, Manager};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::devices;
 use super::protocol::{self, HandoffActivity, HandoffEvent, HandoffHeader, MAX_AUDIO_BYTES, MAX_HEADER_LEN};
 use super::transcribe::model_settings;
 use crate::error::LogError;
+use crate::recording::finalize::publish;
+use crate::recording::recovery;
 
 /// The `ProtocolHandler` the parent module registers on the iroh router: one
 /// instance serves every incoming phone connection.
@@ -277,31 +280,51 @@ async fn read_header(recv: &mut iroh::endpoint::RecvStream) -> Result<HandoffHea
         .map_err(|error| TransferError::new("invalid_request", format!("malformed header: {error}")))
 }
 
-/// Stream the audio body to a temp file, enforcing the size cap as we go so a
-/// hostile peer can never fill the disk.
+/// Receives the audio body and keeps it like any other recording: where every launch offers it until
+/// the UI has made a project of it.
 pub(super) async fn receive_audio(
+    app: &tauri::AppHandle,
     recv: &mut iroh::endpoint::RecvStream,
     filename: Option<&str>,
 ) -> Result<(PathBuf, u64), TransferError> {
-    let (path, file) = reserve_recording_file(filename)
-        .map_err(|error| TransferError::new("internal_error", format!("failed to pick a save path: {error:#}")))?;
-    let mut file = tokio::fs::File::from_std(file);
+    receive_into(recv, filename, &recovery::in_progress_dir(app)).await
+}
+
+/// A recording that is still coming in. Dropped before it is published, also when a revoked phone's
+/// transfer is dropped halfway, it takes its file along: the phone still has the audio.
+struct Unfinished(PathBuf);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
+}
+
+/// Streams a recording to a file in `in_progress` that is never offered, enforcing the size cap as we
+/// go so a hostile peer can never fill the disk, and moves it to the recovered folder once it is whole.
+async fn receive_into(
+    mut recv: impl AsyncRead + Unpin,
+    filename: Option<&str>,
+    in_progress: &Path,
+) -> Result<(PathBuf, u64), TransferError> {
+    let unfinished = Unfinished(recovery::scratch_path(in_progress, &audio_extension(filename)));
+    let mut file = tokio::fs::File::create(&unfinished.0)
+        .await
+        .map_err(|error| TransferError::new("internal_error", format!("failed to create a recording file: {error}")))?;
 
     let mut buffer = vec![0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
-        // iroh's `RecvStream::read` returns `None` once the peer finished the stream.
         let read = match recv
             .read(&mut buffer)
             .await
             .map_err(|error| TransferError::new("invalid_request", format!("failed to read audio: {error}")))?
         {
-            Some(read) if read > 0 => read,
-            _ => break,
+            0 => break,
+            read => read,
         };
         total += read as u64;
         if total > MAX_AUDIO_BYTES {
-            let _ = tokio::fs::remove_file(&path).await;
             return Err(TransferError::new(
                 "payload_too_large",
                 format!("Audio exceeds the {} MiB limit", MAX_AUDIO_BYTES / (1024 * 1024)),
@@ -318,53 +341,73 @@ pub(super) async fn receive_audio(
     drop(file);
 
     if total == 0 {
-        let _ = tokio::fs::remove_file(&path).await;
         return Err(TransferError::new("invalid_request", "No audio received"));
     }
+    let recovered = recovery::recovered_dir(in_progress);
+    let kept = tauri::async_runtime::spawn_blocking(move || keep_recording(&unfinished.0, &recovered)).await;
+    let path = kept
+        .map_err(eyre::Report::from)
+        .and_then(|kept| Ok(kept?))
+        .map_err(|error| TransferError::new("internal_error", format!("failed to keep the recording: {error:#}")))?;
     Ok((path, total))
 }
 
+/// Moves a whole phone recording into the recovered folder and returns where it is. A phone sends a
+/// recording again until it has a transcript, so one that waits there already is not kept twice.
+fn keep_recording(received: &Path, recovered: &Path) -> std::io::Result<PathBuf> {
+    let waiting = std::fs::read_dir(recovered)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path());
+    if let Some(same) = waiting.into_iter().find(|path| same_file(path, received).unwrap_or(false)) {
+        return Ok(same);
+    }
+    // Timestamped, so recordings sort chronologically.
+    let stem = format!("phone-{}", chrono::Local::now().format("%Y-%m-%d-%H-%M-%S"));
+    publish(received, recovered, &stem).or_else(|error| {
+        tracing::error!("could not keep a phone recording in {}: {error}", recovered.display());
+        publish(received, &crate::ffmpeg::get_vibe_temp_folder(), &stem)
+    })
+}
+
+/// The record of the project in `projects` that holds this very recording, if one does: a phone sends
+/// a recording again until it has a transcript, and DIBE may have made a project of it meanwhile.
+pub(crate) fn project_of(recording: &Path, projects: &Path) -> Option<PathBuf> {
+    let audio = format!("audio.{}", recording.extension()?.to_str()?);
+    let folders = std::fs::read_dir(projects).ok()?.flatten().map(|entry| entry.path());
+    folders
+        .filter(|folder| same_file(&folder.join(&audio), recording).unwrap_or(false))
+        .map(|folder| folder.join("transcript.vibe.json"))
+        .find(|record| record.is_file())
+}
+
+fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let bytes = |file| BufReader::new(file).bytes().map_while(std::io::Result::ok);
+    Ok(bytes(a).eq(bytes(b)))
+}
+
 /// The extension to save under, taken from the phone-supplied file name but
-/// never the name itself: only a short alphanumeric extension is trusted, so a
-/// peer cannot steer the write out of the recordings folder.
+/// never the name itself: only the extension of a format recordings come in is
+/// trusted, so a peer cannot steer the write out of the recordings folder. The
+/// default is as good for a format we do not know: ffmpeg goes by the content.
 fn audio_extension(filename: Option<&str>) -> String {
     filename
-        .and_then(|name| std::path::Path::new(name).extension())
+        .and_then(|name| Path::new(name).extension())
         .and_then(|ext| ext.to_str())
-        .filter(|ext| !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or("m4a")
-        .to_lowercase()
-}
-
-/// Stage an incoming phone recording in DIBE's temp folder until the frontend
-/// moves it into its project. This keeps a completed transfer available while
-/// avoiding a second permanent copy outside the project.
-///
-/// The name is timestamped so recordings sort chronologically, and a numeric
-/// suffix is added rather than overwriting an existing file.
-fn reserve_recording_file(filename: Option<&str>) -> Result<(PathBuf, std::fs::File)> {
-    let folder = crate::ffmpeg::get_vibe_temp_folder();
-    let extension = audio_extension(filename);
-    let stem = format!("phone-{}", chrono::Local::now().format("%Y-%m-%d-%H-%M-%S"));
-    reserve_recording_file_in(&folder, &stem, &extension)
-}
-
-fn reserve_recording_file_in(folder: &std::path::Path, stem: &str, extension: &str) -> Result<(PathBuf, std::fs::File)> {
-    for suffix in 0..1000 {
-        let suffix = if suffix == 0 { String::new() } else { format!("-{suffix}") };
-        let candidate = folder.join(format!("{stem}{suffix}.{extension}"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
-            Ok(file) => return Ok((candidate, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => bail!("failed to reserve {}: {error}", candidate.display()),
-        }
-    }
-    bail!("could not reserve a free phone recording filename in {}", folder.display())
+        .map(str::to_lowercase)
+        .filter(|ext| recovery::RECORDING_EXTENSIONS.contains(&ext.as_str()))
+        .unwrap_or_else(|| "m4a".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recording::recovery::recovered_dir;
 
     #[tokio::test]
     async fn revocation_interrupts_only_requests_with_removed_credentials() {
@@ -406,35 +449,110 @@ mod tests {
         assert_eq!(audio_extension(Some("../../etc/passwd")), "m4a");
         assert_eq!(audio_extension(Some("x.verylongextension")), "m4a");
         assert_eq!(audio_extension(Some("x.m4a/../..")), "m4a");
+        // What the phone calls a format it does not know, and a file that is no recording at all:
+        // under those names it would never be offered.
+        assert_eq!(audio_extension(Some("recording.bin")), "m4a");
+        assert_eq!(audio_extension(Some("notes.txt")), "m4a");
+    }
+
+    /// An in-progress folder of its own, and the names in its recovered folder.
+    fn in_progress(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vibe-phone-{name}-{}", crate::ffmpeg::random_string(8)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten();
+        entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_whole_phone_recording_waits_in_the_recovered_folder() {
+        let dir = in_progress("whole");
+
+        let (path, size) = receive_into(&b"the audio"[..], Some("recording.webm"), &dir)
+            .await
+            .ok()
+            .unwrap();
+
+        assert_eq!((path.parent(), size), (Some(recovered_dir(&dir).as_path()), 9));
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("phone-") && name.ends_with(".webm"), "{name}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"the audio");
+        assert_eq!(names(&dir), ["recovered"], "nothing unfinished is left");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_phone_recording_is_never_offered() {
+        let dir = in_progress("interrupted");
+        let (mut phone, desktop) = tokio::io::duplex(64);
+        let transfer = tokio::spawn({
+            let dir = dir.clone();
+            async move { receive_into(desktop, Some("recording.m4a"), &dir).await.is_ok() }
+        });
+        phone.write_all(&[1; 200]).await.unwrap();
+
+        // Coming in: on this machine, but not where a finished recording is.
+        assert_eq!(names(&recovered_dir(&dir)), Vec::<String>::new());
+        assert!(
+            names(&dir).iter().any(|name| name.starts_with("unfinished-")),
+            "{:?}",
+            names(&dir)
+        );
+        // The phone was revoked: the transfer is dropped where it is.
+        transfer.abort();
+        assert!(transfer.await.unwrap_err().is_cancelled());
+
+        assert_eq!(names(&dir), Vec::<String>::new());
+        // Nothing sent is no recording either.
+        assert!(receive_into(&b""[..], None, &dir).await.is_err());
+        assert_eq!(names(&dir), Vec::<String>::new());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_recording_the_phone_sends_again_is_kept_once() {
+        let dir = in_progress("again");
+        // Its transcription failed, so the phone still has it and sends it when it can.
+        let (first, _) = receive_into(&b"the audio"[..], Some("a.m4a"), &dir).await.ok().unwrap();
+        let (again, _) = receive_into(&b"the audio"[..], Some("a.m4a"), &dir).await.ok().unwrap();
+        let (other, _) = receive_into(&b"not the a"[..], Some("a.m4a"), &dir).await.ok().unwrap();
+
+        assert_eq!(first, again);
+        assert_ne!(first, other);
+        assert_eq!(names(&recovered_dir(&dir)).len(), 2);
+        assert_eq!(names(&dir), ["recovered"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn phone_recordings_are_staged_in_vibe_temp() {
-        let (path, file) = reserve_recording_file(Some("phone-recording.wav")).expect("temp recording path");
-        drop(file);
+    fn a_recording_sent_again_finds_the_project_it_already_has() {
+        let projects = in_progress("projects");
+        for (project, audio) in [("Record-other-1", "not the a"), ("Record-same-2", "the audio")] {
+            std::fs::create_dir(projects.join(project)).unwrap();
+            std::fs::write(projects.join(project).join("audio.m4a"), audio).unwrap();
+            std::fs::write(projects.join(project).join("transcript.vibe.json"), "{}").unwrap();
+        }
+        // Audio with no record beside it is no project.
+        std::fs::create_dir(projects.join("empty")).unwrap();
+        std::fs::write(projects.join("empty/audio.m4a"), "an orphan").unwrap();
+        let sent = |audio: &str| {
+            let path = projects.join("sent.m4a");
+            std::fs::write(&path, audio).unwrap();
+            project_of(&path, &projects)
+        };
 
-        assert_eq!(path.parent(), Some(crate::ffmpeg::get_vibe_temp_folder().as_path()));
-        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("wav"));
-        assert!(path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default()
-            .starts_with("phone-"));
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn simultaneous_phone_recordings_are_reserved_without_clobbering() {
-        let folder = std::env::temp_dir().join(format!("vibe-handoff-test-{}", crate::ffmpeg::random_string(12)));
-        std::fs::create_dir(&folder).unwrap();
-
-        let (first_path, first_file) = reserve_recording_file_in(&folder, "phone-same-second", "m4a").unwrap();
-        let (second_path, second_file) = reserve_recording_file_in(&folder, "phone-same-second", "m4a").unwrap();
-        drop((first_file, second_file));
-
-        assert_ne!(first_path, second_path);
-        assert!(first_path.exists());
-        assert!(second_path.exists());
-        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(
+            sent("the audio"),
+            Some(projects.join("Record-same-2").join("transcript.vibe.json"))
+        );
+        assert_eq!(sent("something else"), None);
+        assert_eq!(sent("an orphan"), None);
+        assert_eq!(project_of(Path::new("/gone.m4a"), &projects), None);
+        std::fs::remove_dir_all(projects).unwrap();
     }
 }

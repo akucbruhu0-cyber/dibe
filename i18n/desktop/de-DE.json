@@ -468,8 +468,6 @@
 	"savedProjects": "Gespeicherte Projekte",
 	"deleteAllProjects": "Alle Projekte löschen",
 	"deleteAllProjectsInfo": "Entfernt {count} gespeicherte Projekt(e) aus dem Projektordner.",
-	"deleteAllProjectsBody": "Alle {count} gespeicherten Projekt(e) löschen? Ihre Transkripte und Audiokopien werden entfernt. Dies kann nicht rückgängig gemacht werden.",
-	"deleteAllProjectsDone": "{count} Projekt(e) gelöscht",
 	"deleteAllProjectsFailed": "{count} Projekt(e) konnten nicht gelöscht werden",
 	"noProjectsYet": "Noch nichts gespeichert",
 	"resizeSidebar": "Seitenleiste anpassen",

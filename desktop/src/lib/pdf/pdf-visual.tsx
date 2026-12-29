@@ -1,5 +1,5 @@
 import { Path, Svg, Text, View } from '@react-pdf/renderer'
-import { visualDirection, type Visual } from '~/lib/visuals'
+import { flowNotes, visualDirection, type Visual } from '~/lib/visuals'
 
 /**
  * A summary's visual on a PDF page. Only shapes are drawn as vector graphics; every label is an
@@ -116,13 +116,21 @@ function Flow({ visual, text, ink }: { visual: Of<'flow'>; text: TextStyle; ink:
 				</Svg>
 			)}
 			<View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center' }}>
-				{names.map((name) => (
-					<Text
-						key={name}
-						style={{ ...text, textAlign: 'center', margin: 3, paddingVertical: 4, paddingHorizontal: 8, borderWidth: 1, borderStyle: 'solid', borderRadius: 7, borderColor: colorOf(level) }}>
-						{name}
-					</Text>
-				))}
+				{names.map((name) => {
+					const { into, back } = flowNotes(visual, name, level)
+					const note = { ...text, textAlign: 'center' as const, fontSize: 8, color: ink.muted }
+					return (
+						<View key={name} style={{ margin: 3, paddingVertical: 4, paddingHorizontal: 8, borderWidth: 1, borderStyle: 'solid', borderRadius: 7, borderColor: colorOf(level) }}>
+							{into !== '' && <Text style={note}>{into}</Text>}
+							<Text style={{ ...text, textAlign: 'center' }}>{name}</Text>
+							{back.map((line) => (
+								<Text key={line} style={note}>
+									{line}
+								</Text>
+							))}
+						</View>
+					)
+				})}
 			</View>
 		</View>
 	))

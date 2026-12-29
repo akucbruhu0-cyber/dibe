@@ -5,26 +5,25 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import successSound from '~/assets/success.mp3'
 import { m } from '~/paraglide/messages.js'
+import { audioOptions } from '~/lib/audio-processing'
 import * as config from '~/lib/config'
 import { KEEP_AWAKE, startKeepAwake, stopKeepAwake } from '~/lib/keep-awake'
 import { validPath } from '~/lib/media'
-import { exportTranscript, sharedFolder, summarizeResults, tauriExportIo, type AutoExportResult } from '~/lib/auto-export'
-import { openPath } from '~/lib/app'
+import { sharedFolder, summarizeResults, type AutoExportResult } from '~/lib/auto-export'
 import { notify } from '~/lib/notify'
 import { autoProjectName } from '~/lib/project-name'
 import { gpuOutOfMemoryBefore, rememberGpuOutOfMemory } from '~/lib/gpu-memory'
-import { fatalRunError, isGpuOutOfMemory, isUserError, loadedUnlessBusy } from '~/lib/server-errors'
+import { fatalRunError, isGpuOutOfMemory, isUserError, loadedUnlessBusy, serverErrorCodes } from '~/lib/server-errors'
 import type { Segment, SpeakerNames, Transcript } from '~/lib/transcript'
 import type { Meeting } from '~/lib/calendar'
 import {
 	notifyTranscriptsChanged,
 	renameTranscript,
 	saveTranscript,
-	updateTranscriptSegments,
-	updateTranscriptSpeakerNames,
-	updateTranscriptSummary,
-	updateTranscriptThread,
+	TRANSCRIPT_DELETED_EVENT,
+	updateTranscription,
 	type AiThreadEntry,
+	type Change,
 	type TranscriptRecord,
 	type SaveTranscriptResult,
 	type TranscriptEntry,
@@ -33,6 +32,8 @@ import type { NamedPath, ProjectSource } from '~/lib/types'
 import { ErrorModalContext } from '~/providers/error-modal'
 import { withoutUnsupportedOptions } from '~/lib/model'
 import { type Preference, usePreferenceProvider } from '~/providers/preference'
+import { useAutoExport } from './use-auto-export'
+import { useJobEdits } from './use-job-edits'
 import { waitForLiveIdle } from './use-live-transcript'
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
@@ -47,6 +48,8 @@ export interface Job {
 	id: string
 	name: string
 	path: string
+	/** The project's processed copy of `path`; it is played, and `path` is what is transcribed again. */
+	processedFile?: string
 	/** Origin of this newly created project. */
 	source?: ProjectSource
 	status: JobStatus
@@ -115,15 +118,23 @@ export interface TranscribeQueue {
 	updateSegmentText: (jobId: string, segmentIndex: number, text: string) => void
 	/** Replace all of a job's segments, for edits that join or remove lines. Persists like the inline edit. */
 	setSegments: (jobId: string, segments: Segment[]) => void
-	/** Rename the visible project and its persisted record, when one exists. */
-	/** With `ifName`, renames only while the job still has that name (an AI title never overrides the user's). */
+	/**
+	 * Rename the visible project and its persisted record, when one exists. With `ifName`, renames only
+	 * while the job still has that name (an AI title never overrides the user's).
+	 */
 	renameJob: (jobId: string, name: string, ifName?: string) => Promise<boolean>
 	/** Update the visible title while the inline rename editor is open. */
 	previewJobName: (jobId: string, name: string) => void
-	/** Attach an AI summary to a job. Persists to the job's saved file when it has one. */
-	setJobSummary: (jobId: string, summary: string) => void
-	/** Replace the question-and-answer thread of a job. Persists like the summary. */
-	setJobThread: (jobId: string, thread: AiThreadEntry[]) => void
+	/** Where the job's project is saved, waiting for a save that is still going; undefined when it is not saved. */
+	whenSaved: (jobId: string) => Promise<string | undefined>
+	/**
+	 * Attach an AI summary to the job with this id or `savedPath`, and persist it, even once the job left
+	 * the queue: opening another project replaces it mid-summary. A function gets the summary there is by
+	 * then, for a change that was asked for minutes ago.
+	 */
+	setJobSummary: (jobId: string, summary: Change<string>, savedPath?: string) => void
+	/** Replace or change the question-and-answer thread of a job. Finds and persists like the summary. */
+	setJobThread: (jobId: string, thread: Change<AiThreadEntry[]>, savedPath?: string) => void
 	/** Name one diarized speaker; an empty name restores "Speaker N". Persists like the segment edits. */
 	setSpeakerName: (jobId: string, speaker: number, name: string) => void
 	/** Attribute one line to a speaker: a line diarization missed, or one it got wrong. */
@@ -154,6 +165,7 @@ async function buildSharedOptions(preference: Preference) {
 	const needsFolder = preference.diarizeEnabled || preference.stableTimestampsEnabled || requiresVad
 	const modelsFolder = needsFolder ? await invoke<string>('get_models_folder') : null
 	return {
+		...audioOptions(preference.ffmpegOptions),
 		...(preference.diarizeEnabled ? { diarize_model: `${modelsFolder}/${config.diarizeModelFilename}` } : {}),
 		...(preference.stableTimestampsEnabled || requiresVad ? { vad_model: `${modelsFolder}/${config.vadModelFilename}` } : {}),
 		...(preference.stableTimestampsEnabled ? { stable_timestamps: true } : {}),
@@ -178,7 +190,8 @@ async function reloadOnCpu(preference: Preference): Promise<boolean> {
 
 function errorParts(error: unknown) {
 	const object = typeof error === 'object' && error !== null ? (error as { code?: string; message?: string }) : null
-	return { code: object?.code, message: object?.message || String(error) }
+	const message = object?.message || String(error)
+	return { code: object?.code, message: object?.code === serverErrorCodes.CUSTOM_COMMAND_FAILED ? m.customCommandFailed({ detail: message }) : message }
 }
 
 /** Re-read the live title after every rename so slow disk I/O can never restore a stale draft. */
@@ -224,6 +237,8 @@ export function useTranscribeQueue(): TranscribeQueue {
 	const abortCurrentRef = useRef(false)
 	const abortAllRef = useRef(false)
 	const projectOperationsRef = useRef(new Map<string, Promise<unknown>>())
+	/** Where each new project is saved, by job; kept after its job left the queue. */
+	const savesRef = useRef(new Map<string, Promise<string | undefined>>())
 
 	useEffect(() => {
 		preferenceRef.current = preference
@@ -295,68 +310,39 @@ export function useTranscribeQueue(): TranscribeQueue {
 
 	const [batch, setBatch] = useState<BatchProgress | null>(null)
 	const [batchSummary, setBatchSummary] = useState<BatchSummary | null>(null)
-	const runResultsRef = useRef<Map<string, AutoExportResult>>(new Map())
+	const { exportJob, exportFinished, startRun, exportedInRun } = useAutoExport({ jobsRef, patch })
 
-	/**
-	 * Write a finished transcript in the auto-export formats. Never throws and never touches
-	 * the job's status: the transcription succeeded whatever happens to the files.
-	 */
-	const autoExportJob = useCallback(
-		async (job: Job, segments: Segment[]): Promise<AutoExportResult | null> => {
-			const current = preferenceRef.current
-			if (!current.autoExport.enabled || segments.length === 0) return null
-			const result = await exportTranscript(
-				{ name: job.name, path: job.path, segments, summary: job.summary, speakerNames: job.speakerNames, meeting: job.meeting },
-				current.autoExport,
-				{
-					direction: current.textAreaDirection,
-					theme: current.exportOptions.theme,
-					showTimestamps: current.exportOptions.showTimestamps,
-					showSpeakers: current.exportOptions.showSpeakers,
-					speakerLabel: m.speakerPrefix(),
-					labels: { transcript: m.exportTranscript(), summary: m.exportSummary() },
-				},
-				tauriExportIo(current.projectsPath),
-				{ skipped: (names) => m.autoExportSkipped({ names }), fallback: m.autoExportFallback() },
-			)
-			patch(job.id, { exported: result })
-			runResultsRef.current.set(job.id, result)
-			return result
-		},
-		[patch],
-	)
-
-	/**
-	 * Auto-save a finished job into the transcripts store. Fire-and-forget on purpose: persistence
-	 * must never delay or break the queue, so failures only surface in the console.
-	 */
+	/** Auto-save a finished job into the store. Not awaited: saving never delays or breaks the queue, failures go to the console. */
 	const persist = useCallback(
-		(job: Job, segments: Segment[]) => {
+		(job: Job, { segments, processed_path }: Transcript) => {
 			const current = preferenceRef.current
 			if (!current.saveTranscripts || segments.length === 0) return
-			void saveTranscript({
+			const saving = saveTranscript({
 				name: job.name,
 				sourcePath: job.path,
 				projectsPath: current.projectsPath,
 				moveSourceMedia: job.source === 'record' || job.source === 'url',
 				segments,
+				processedPath: processed_path,
 				language: current.modelOptions.lang,
 				modelPath: current.modelPath,
-			}).then((saved) => {
+			})
+			savesRef.current.set(
+				job.id,
+				saving.then((saved) => saved?.recordPath),
+			)
+			void saving.then((saved) => {
 				if (!saved) return
-				// Vibe-owned staging media may be gone now; switch playback to the durable project copy
-				// immediately, before any slower title reconciliation.
-				patch(job.id, { savedPath: saved.recordPath, path: saved.mediaPath })
+				// The staged media may be gone now: play the project's copy, before any slower title reconciliation.
+				patch(job.id, { savedPath: saved.recordPath, path: saved.mediaPath, processedFile: saved.processedFile })
 				void serializeProjectOperation(job.id, async () => {
-					const final = await reconcileProjectName(
+					await reconcileProjectName(
 						job.name,
 						saved,
 						() => jobsRef.current.find((candidate) => candidate.id === job.id)?.name,
 						renameTranscript,
 						(step) => patch(job.id, { savedPath: step.recordPath, path: step.mediaPath }),
 					)
-
-					patch(job.id, { savedPath: final.recordPath, path: final.mediaPath })
 					notifyTranscriptsChanged()
 				})
 			})
@@ -377,7 +363,7 @@ export function useTranscribeQueue(): TranscribeQueue {
 		const runIds = new Set(jobsRef.current.filter((job) => job.status === 'queued').map((job) => job.id))
 		let runDone = 0
 		let runSeconds = 0
-		runResultsRef.current = new Map()
+		startRun()
 		if (runTotal > 1) {
 			setBatchSummary(null)
 			setBatch({ total: runTotal, done: 0, startedAt: runStartedAt, secondsPerFile: null })
@@ -431,27 +417,29 @@ export function useTranscribeQueue(): TranscribeQueue {
 							path: next.path,
 							...withoutUnsupportedOptions(preferenceRef.current.modelOptions, preferenceRef.current.modelMetadata?.capabilities),
 							...shared,
+							keep_processed: Boolean(next.savedPath || preferenceRef.current.saveTranscripts),
 						},
 					})
 					// A cancelled run over a transcript (`next.segments`, from before it started) leaves that transcript as it was.
-					if (next.segments.length && (abortCurrentRef.current || abortAllRef.current)) result.segments = next.segments
+					const keepsOld = next.segments.length > 0 && (abortCurrentRef.current || abortAllRef.current)
+					if (keepsOld) result.segments = next.segments
 					const seconds = Math.round((performance.now() - startedAt) / 1000)
 					patch(next.id, { status: 'done', progress: 100, segments: result.segments, seconds })
 					completedAny = true
 					runDone += 1
 					runSeconds += seconds
 					if (runTotal > 1) setBatch({ total: runTotal, done: runDone, startedAt: runStartedAt, secondsPerFile: runSeconds / runDone })
-					if (next.savedPath) {
-						// Renaming a project is asynchronous. Serialize the transcript write behind it and
-						// re-read the live path so completion can never target the folder's old name.
+					if (!next.savedPath) persist(next, result)
+					else if (!keepsOld) {
+						// Behind any rename that is going on, and to the path it leaves: never the folder's old name.
 						void serializeProjectOperation(next.id, async () => {
 							const savedPath = jobsRef.current.find((candidate) => candidate.id === next.id)?.savedPath
-							if (savedPath && (await updateTranscriptSegments(savedPath, result.segments))) notifyTranscriptsChanged()
+							const stored = savedPath && (await updateTranscription(savedPath, result.segments, result.processed_path))
+							if (stored) patch(next.id, { processedFile: stored.processedFile })
+							if (stored) notifyTranscriptsChanged()
 						})
-					} else {
-						persist(next, result.segments)
 					}
-					if (!abortCurrentRef.current && !abortAllRef.current) void autoExportJob(next, result.segments)
+					if (!abortCurrentRef.current && !abortAllRef.current) void exportJob(next, result.segments)
 				} catch (error) {
 					if (abortCurrentRef.current || abortAllRef.current) {
 						patch(next.id, { status: 'cancelled', progress: 0 })
@@ -503,7 +491,7 @@ export function useTranscribeQueue(): TranscribeQueue {
 			if (completedAny && runTotal > 1) {
 				// Export results may still be landing; wait for the ones this run started.
 				await new Promise((resolve) => setTimeout(resolve, 50))
-				const results = [...runIds].map((id) => runResultsRef.current.get(id)).filter((r): r is AutoExportResult => Boolean(r))
+				const results = exportedInRun()
 				const counts = summarizeResults(results)
 				const summary: BatchSummary = {
 					total: runTotal,
@@ -532,26 +520,9 @@ export function useTranscribeQueue(): TranscribeQueue {
 			// A file enqueued while the loop was winding down would otherwise stay queued forever.
 			if (!abortAllRef.current && jobsRef.current.some((job) => job.status === 'queued')) void runLoop()
 		}
-	}, [autoExportJob, commit, failPending, patch, persist, select, serializeProjectOperation, setErrorModal])
+	}, [commit, exportJob, exportedInRun, failPending, patch, persist, select, serializeProjectOperation, setErrorModal, startRun])
 
 	const unexportedCount = jobs.filter((job) => job.status === 'done' && job.segments.length > 0 && !job.exported).length
-
-	/** "Export all": catch up every finished job with nothing written, with the current settings. */
-	const exportFinished = useCallback(async () => {
-		const pending = jobsRef.current.filter((job) => job.status === 'done' && job.segments.length > 0 && !job.exported)
-		const results: AutoExportResult[] = []
-		for (const job of pending) {
-			const result = await autoExportJob(job, job.segments)
-			if (result) results.push(result)
-		}
-		if (results.length === 0) return
-		const counts = summarizeResults(results)
-		const folder = sharedFolder(results)
-		toast.success(m.batchFinishedExported({ count: String(counts.exported + counts.fallback) }), {
-			position: 'bottom-center',
-			...(folder ? { action: { label: m.openFolder(), onClick: () => void openPath({ name: '', path: folder }) } } : {}),
-		})
-	}, [autoExportJob])
 
 	const dismissBatchSummary = useCallback(() => setBatchSummary(null), [])
 
@@ -605,6 +576,7 @@ export function useTranscribeQueue(): TranscribeQueue {
 				name: record.name,
 				// The project folder's own copy of the media, else the original path it came from.
 				path: audioPath || record.sourcePath,
+				processedFile: record.processedAudioFile,
 				source,
 				status: 'done',
 				progress: 100,
@@ -622,44 +594,6 @@ export function useTranscribeQueue(): TranscribeQueue {
 			return id
 		},
 		[commit, select],
-	)
-
-	/**
-	 * Replace the text of one segment. The write back to the store is fire-and-forget for the same
-	 * reason `persist` is: an unwritable file must not cost the user their edit on screen.
-	 */
-	const updateSegmentText = useCallback(
-		(jobId: string, segmentIndex: number, text: string) => {
-			const job = jobsRef.current.find((candidate) => candidate.id === jobId)
-			const segment = job?.segments[segmentIndex]
-			if (!job || !segment || segment.text === text) return
-			const segments = job.segments.map((item, index) => (index === segmentIndex ? { ...item, text } : item))
-			commit(jobsRef.current.map((candidate) => (candidate.id === jobId ? { ...candidate, segments } : candidate)))
-			if (job.savedPath) void updateTranscriptSegments(job.savedPath, segments)
-		},
-		[commit],
-	)
-
-	const setSegments = useCallback(
-		(jobId: string, segments: Segment[]) => {
-			const job = jobsRef.current.find((candidate) => candidate.id === jobId)
-			if (!job) return
-			commit(jobsRef.current.map((candidate) => (candidate.id === jobId ? { ...candidate, segments } : candidate)))
-			if (job.savedPath) void updateTranscriptSegments(job.savedPath, segments)
-		},
-		[commit],
-	)
-
-	const setSegmentSpeaker = useCallback(
-		(jobId: string, segmentIndex: number, speaker: number) => {
-			const job = jobsRef.current.find((candidate) => candidate.id === jobId)
-			const segment = job?.segments[segmentIndex]
-			if (!job || !segment || segment.speaker === speaker) return
-			const segments = job.segments.map((item, index) => (index === segmentIndex ? { ...item, speaker } : item))
-			commit(jobsRef.current.map((candidate) => (candidate.id === jobId ? { ...candidate, segments } : candidate)))
-			if (job.savedPath) void updateTranscriptSegments(job.savedPath, segments)
-		},
-		[commit],
 	)
 
 	const renameJob = useCallback(
@@ -688,43 +622,14 @@ export function useTranscribeQueue(): TranscribeQueue {
 		[patch, serializeProjectOperation],
 	)
 
+	const whenSaved = useCallback(async (jobId: string) => {
+		const job = jobsRef.current.find((candidate) => candidate.id === jobId)
+		return job?.savedPath ?? savesRef.current.get(jobId)
+	}, [])
+
 	const previewJobName = useCallback((jobId: string, name: string) => patch(jobId, { name }), [patch])
 
-	/** Same fire-and-forget write-back as the segment edits: the screen must not wait on the disk. */
-	const setJobSummary = useCallback(
-		(jobId: string, summary: string) => {
-			const job = jobsRef.current.find((candidate) => candidate.id === jobId)
-			if (!job || job.summary === summary) return
-			commit(jobsRef.current.map((candidate) => (candidate.id === jobId ? { ...candidate, summary } : candidate)))
-			if (job.savedPath) void updateTranscriptSummary(job.savedPath, summary)
-		},
-		[commit],
-	)
-
-	const setJobThread = useCallback(
-		(jobId: string, thread: AiThreadEntry[]) => {
-			const job = jobsRef.current.find((candidate) => candidate.id === jobId)
-			if (!job) return
-			commit(jobsRef.current.map((candidate) => (candidate.id === jobId ? { ...candidate, thread } : candidate)))
-			if (job.savedPath) void updateTranscriptThread(job.savedPath, thread)
-		},
-		[commit],
-	)
-
-	const setSpeakerName = useCallback(
-		(jobId: string, speaker: number, name: string) => {
-			const job = jobsRef.current.find((candidate) => candidate.id === jobId)
-			if (!job) return
-			const next = name.trim()
-			const speakerNames: SpeakerNames = { ...job.speakerNames }
-			if (next) speakerNames[speaker] = next
-			else delete speakerNames[speaker]
-			if ((job.speakerNames?.[speaker] ?? '') === next) return
-			commit(jobsRef.current.map((candidate) => (candidate.id === jobId ? { ...candidate, speakerNames } : candidate)))
-			if (job.savedPath) void updateTranscriptSpeakerNames(job.savedPath, speakerNames)
-		},
-		[commit],
-	)
+	const edits = useJobEdits({ jobsRef, commit, savesRef })
 
 	const cancelCurrent = useCallback(() => {
 		if (!activeIdRef.current) return
@@ -748,6 +653,22 @@ export function useTranscribeQueue(): TranscribeQueue {
 		select(null)
 	}, [cancelAll, commit, select])
 
+	// A deleted project leaves the session with its file, and only it: another file's run goes on.
+	useEffect(() => {
+		const close = (event: Event) => {
+			const gone = jobsRef.current.find((job) => job.savedPath === (event as CustomEvent<string>).detail)
+			if (!gone) return
+			if (activeIdRef.current === gone.id) cancelCurrent()
+			const rest = jobsRef.current.filter((job) => job !== gone)
+			commit(rest)
+			if (selectedIdRef.current !== gone.id) return
+			pinnedRef.current = false
+			select((rest.find((job) => job.id === activeIdRef.current) ?? rest[0])?.id ?? null)
+		}
+		window.addEventListener(TRANSCRIPT_DELETED_EVENT, close)
+		return () => window.removeEventListener(TRANSCRIPT_DELETED_EVENT, close)
+	}, [cancelCurrent, commit, select])
+
 	const selectedJob = jobs.find((job) => job.id === selectedId) ?? null
 	const hasResults = jobs.some((job) => job.segments.length > 0)
 
@@ -763,14 +684,10 @@ export function useTranscribeQueue(): TranscribeQueue {
 		enqueue,
 		transcribeJob,
 		hydrate,
-		updateSegmentText,
-		setSegments,
+		...edits,
+		whenSaved,
 		renameJob,
 		previewJobName,
-		setJobSummary,
-		setJobThread,
-		setSpeakerName,
-		setSegmentSpeaker,
 		cancelCurrent,
 		cancelAll,
 		reset,

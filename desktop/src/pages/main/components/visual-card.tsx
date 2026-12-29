@@ -3,7 +3,7 @@ import { ArrowDown, RotateCcw, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { m } from '~/paraglide/messages.js'
 import { cn } from '~/lib/style'
-import { visualDirection, type Visual } from '~/lib/visuals'
+import { flowNotes, visualDirection, type Visual } from '~/lib/visuals'
 
 /** Distinct in light and dark; a row's own `#hex` wins. Same order as the Android app. */
 // Brand-derived, and no red: red is recording.
@@ -135,12 +135,20 @@ function Flow({ visual }: { visual: Of<'flow'> }) {
 					<div className="flex flex-wrap justify-center gap-2">
 						{names.map((name) => {
 							const color = colorOf(level)
+							const { into, back } = flowNotes(visual, name, level)
 							return (
 								<span
 									key={name}
-									className="rounded-xl border px-3.5 py-2 text-center text-sm"
+									className="flex flex-col rounded-xl border px-3.5 py-2 text-center text-sm"
 									style={{ borderColor: `${color}8c`, backgroundColor: `${color}1a` }}>
+									{/* The branch that leads here, then the step, then any arrow back. */}
+									{into && <span className="text-xs font-medium text-muted-foreground">{into}</span>}
 									{name}
+									{back.map((note) => (
+										<span key={note} className="text-xs text-muted-foreground">
+											{note}
+										</span>
+									))}
 								</span>
 							)
 						})}
@@ -210,17 +218,5 @@ function Tree({ visual }: { visual: Of<'tree'> }) {
 				</motion.div>
 			</AnimatePresence>
 		</motion.div>
-	)
-}
-
-/** Shown while the visuals pass runs: the shape of a chart, breathing. */
-export function VisualSkeleton() {
-	return (
-		<div className="not-prose my-6 space-y-3 text-start rounded-2xl border border-border p-5" aria-live="polite">
-			<p className="text-sm text-muted-foreground">{m.visualDrawing()}</p>
-			{[90, 60, 75, 40].map((width) => (
-				<div key={width} className="h-2.5 animate-pulse rounded-full bg-muted" style={{ width: `${width}%` }} />
-			))}
-		</div>
 	)
 }

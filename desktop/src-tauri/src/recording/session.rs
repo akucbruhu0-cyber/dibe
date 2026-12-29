@@ -31,6 +31,26 @@ pub enum RecordingOrigin {
 #[derive(Debug, PartialEq)]
 pub struct AlreadyRecording;
 
+/// A device that no longer adds to its recording; its files keep what it captured until then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailedDevice {
+    pub device: usize,
+    /// Why, for the user.
+    pub warning: String,
+    /// The device itself went away, rather than its audio failing to be written.
+    pub disconnected: bool,
+}
+
+/// What the failure of a device means for its session.
+pub enum DeviceFailure {
+    /// Nothing new: the device failed before, or the session is not the active one.
+    Known,
+    /// Another device still records, and the session goes on.
+    GoesOn(RecordingOrigin),
+    /// No device is left: the session is released, to be finished.
+    Ended(Box<ActiveRecording>),
+}
+
 /// Everything `start_record` creates and `stop_record` needs to finish the recording.
 pub struct ActiveRecording {
     pub session_id: String,
@@ -41,9 +61,8 @@ pub struct ActiveRecording {
     pub wav_paths: Vec<PathBuf>,
     /// Live transcription, when the recording asked for it.
     pub live: Option<LiveClient>,
-    /// Devices whose stream stopped while the others went on, each with why; their files keep
-    /// what they captured until then.
-    pub failed_devices: Vec<(usize, String)>,
+    /// Devices that stopped while the others went on.
+    pub failed_devices: Vec<FailedDevice>,
     /// Set while the recording is paused; every writer of the session reads it.
     pub paused: Arc<AtomicBool>,
     /// When the session began, for matching it to a calendar event.
@@ -139,18 +158,25 @@ impl RecordingState {
         true
     }
 
-    /// Notes that device `device` of `session_id` stopped delivering audio. The session goes on while
-    /// another device records; once none does, it is released and returned, to be finished.
-    pub fn device_failed(&self, session_id: &str, device: usize, warning: String) -> Option<ActiveRecording> {
+    /// Notes that a device of `session_id` stopped delivering or saving audio. The session goes on
+    /// while another device records; once none does, it is released, to be finished.
+    pub fn device_failed(&self, session_id: &str, failure: FailedDevice) -> DeviceFailure {
         let mut slot = self.slot();
-        let active = slot.as_mut().filter(|active| active.session_id == session_id)?;
-        if !active.failed_devices.iter().any(|(failed, _)| *failed == device) {
-            active.failed_devices.push((device, warning));
+        let Some(active) = slot.as_mut().filter(|active| active.session_id == session_id) else {
+            return DeviceFailure::Known;
+        };
+        if active.failed_devices.iter().any(|failed| failed.device == failure.device) {
+            return DeviceFailure::Known;
         }
-        if active.failed_devices.len() < active.wav_paths.len() {
-            return None;
+        active.failed_devices.push(failure);
+        let (origin, failed, devices) = (active.origin, active.failed_devices.len(), active.wav_paths.len());
+        if failed < devices {
+            tracing::info!("recording {session_id} goes on: {failed} of {devices} devices stopped");
+            return DeviceFailure::GoesOn(origin);
         }
+        tracing::info!("recording {session_id} ends: all {devices} devices stopped");
         slot.take()
+            .map_or(DeviceFailure::Known, |recording| DeviceFailure::Ended(Box::new(recording)))
     }
 
     /// Releases the slot and returns the session, or `None` when `session_id` is not the active one.
@@ -191,18 +217,28 @@ mod tests {
         session_id
     }
 
+    fn failed(device: usize, warning: &str) -> FailedDevice {
+        FailedDevice {
+            device,
+            warning: warning.to_string(),
+            disconnected: true,
+        }
+    }
+
     #[test]
     fn one_failed_device_keeps_the_session_recording() {
         let state = RecordingState::default();
         let session_id = two_device_session(&state);
 
-        // AirPods switched to the call profile: the system audio keeps recording.
-        assert!(state.device_failed(&session_id, 0, "mic stopped".to_string()).is_none());
-        // cpal may report the same dead stream again; it is still one device.
-        assert!(state.device_failed(&session_id, 0, "mic stopped again".to_string()).is_none());
+        // AirPods switched to the call profile: the system audio keeps recording, and the UI is told.
+        let failure = state.device_failed(&session_id, failed(0, "mic stopped"));
+        assert!(matches!(failure, DeviceFailure::GoesOn(RecordingOrigin::Meeting)));
+        // cpal may report the same dead stream again; it is still one device, and one warning.
+        let again = state.device_failed(&session_id, failed(0, "mic stopped again"));
+        assert!(matches!(again, DeviceFailure::Known));
 
         let recording = state.take(&session_id).expect("the session is still active");
-        assert_eq!(recording.failed_devices, vec![(0, "mic stopped".to_string())]);
+        assert_eq!(recording.failed_devices, vec![failed(0, "mic stopped")]);
     }
 
     #[test]
@@ -210,14 +246,15 @@ mod tests {
         let state = RecordingState::default();
         let session_id = two_device_session(&state);
 
-        assert!(state.device_failed(&session_id, 1, "system stopped".to_string()).is_none());
-        let recording = state
-            .device_failed(&session_id, 0, "mic stopped".to_string())
-            .expect("no device is left recording");
+        state.device_failed(&session_id, failed(1, "system stopped"));
+        let DeviceFailure::Ended(recording) = state.device_failed(&session_id, failed(0, "mic stopped")) else {
+            panic!("no device is left recording");
+        };
 
         assert_eq!(recording.failed_devices.len(), 2);
         assert!(state.take(&session_id).is_none(), "the slot is free again");
-        assert!(state.device_failed("not-the-session", 0, String::new()).is_none());
+        let late = state.device_failed("not-the-session", failed(0, ""));
+        assert!(matches!(late, DeviceFailure::Known));
     }
 
     #[test]

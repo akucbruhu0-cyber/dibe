@@ -1,20 +1,15 @@
 use crate::{
     cli::{self, is_cli_detected},
     config::STORE_FILENAME,
-    diagnostics::get_issue_url,
     error::LogError,
     server::ServerProcess,
 };
 use eyre::eyre;
-use once_cell::sync::Lazy;
 use std::fs;
 use tauri::{App, Manager};
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::Mutex;
-
-pub static STATIC_APP: Lazy<std::sync::Mutex<Option<tauri::AppHandle>>> = Lazy::new(|| std::sync::Mutex::new(None));
 
 pub struct ServerState {
     pub process: Option<ServerProcess>,
@@ -28,6 +23,7 @@ pub fn setup(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| panic!("cant create local app data directory at {}", local_app_data_dir.display()));
     fs::create_dir_all(&app_config_dir)
         .unwrap_or_else(|_| panic!("cant create app config directory at {}", app_config_dir.display()));
+    crate::crash::watch(&app_config_dir);
     // Before anything reads the settings: the first launch copies the original Vibe's data.
     crate::vibe_import::run(app);
 
@@ -40,10 +36,6 @@ pub fn setup(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let store = app.store(STORE_FILENAME)?;
 
     // Setup logging to terminal
-    {
-        let mut app_handle = STATIC_APP.lock().expect("lock");
-        *app_handle = Some(app.handle().clone());
-    }
     crate::logging::setup_logging(app.handle(), store).unwrap();
     crate::cleaner::clean_old_logs(app.handle()).log_error();
     crate::cleaner::clean_old_files().log_error();
@@ -69,40 +61,6 @@ pub fn setup(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(error) => tracing::error!("could not start config watcher: {:?}", error),
     }
-
-    // Crash handler
-
-    let _handler = crash_handler::CrashHandler::attach(unsafe {
-        crash_handler::make_crash_event(move |cc: &crash_handler::CrashContext| {
-            #[cfg(windows)]
-            let info = cc.exception_code;
-
-            #[cfg(windows)]
-            tracing::error!("Crash exception code: {}", info);
-
-            #[cfg(target_os = "macos")]
-            let info = cc.exception;
-
-            #[cfg(target_os = "linux")]
-            let info = cc.siginfo;
-
-            #[cfg(unix)]
-            tracing::error!("Crash exception code: {:?}", info);
-
-            if let Some(app_handle) = STATIC_APP.lock().expect("lock").as_ref() {
-                app_handle
-                    .dialog()
-                    .message("App crashed with error. Please register to Github and then click report.")
-                    .kind(tauri_plugin_dialog::MessageDialogKind::Error)
-                    .title("DIBE Crashed")
-                    .buttons(MessageDialogButtons::OkCustom("Report".into()))
-                    .show(|_| {});
-                let _ = tauri_plugin_opener::open_url(get_issue_url(format!("{:?}", info)), None::<&str>);
-            }
-
-            crash_handler::CrashEventResult::Handled(true)
-        })
-    });
 
     // Log some useful data
     if let Ok(version) = tauri::webview_version() {

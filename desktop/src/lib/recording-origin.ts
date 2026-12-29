@@ -3,7 +3,7 @@ import type { Segment } from '~/lib/transcript'
 /** Who started a recording; mirrors `RecordingOrigin` in src-tauri/src/recording/session.rs. */
 export type RecordingOrigin = 'manual' | 'shortcut' | 'dictation' | 'meeting'
 
-/** Payloads of `record_finish` / `record_error`. Every listener hears both, so each filters by origin. */
+/** Payloads of `record_finish` / `record_warning` / `record_error`. Every listener hears them all, so each filters by origin. */
 export interface RecordFinishPayload {
 	sessionId: string
 	origin: RecordingOrigin
@@ -18,6 +18,13 @@ export interface RecordFinishPayload {
 	liveComplete?: boolean | null
 	/** When the recording began, milliseconds since the epoch. */
 	startedAt?: number
+}
+
+/** `record_warning`: a device stopped and the recording goes on without it. Once for each device. */
+export interface RecordWarningPayload {
+	sessionId: string
+	origin: RecordingOrigin
+	message: string
 }
 
 export interface RecordErrorPayload {

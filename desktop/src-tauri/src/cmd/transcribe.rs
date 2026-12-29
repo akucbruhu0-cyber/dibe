@@ -14,22 +14,6 @@ use tokio::sync::{Mutex, Notify};
 
 use super::{ui::set_progress_bar, CommandError};
 
-#[allow(dead_code)]
-#[derive(Deserialize, Serialize, Clone)]
-pub struct FfmpegOptions {
-    pub normalize_loudness: bool,
-    pub custom_command: Option<String>,
-}
-
-impl Default for FfmpegOptions {
-    fn default() -> Self {
-        Self {
-            normalize_loudness: true,
-            custom_command: None,
-        }
-    }
-}
-
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct TranscribeOptions {
     pub path: String,
@@ -48,6 +32,72 @@ pub struct TranscribeOptions {
     pub diarize_model: Option<String>,
     pub stable_timestamps: Option<bool>,
     pub vad_model: Option<String>,
+    pub normalize_loudness: Option<bool>,
+    /// The ffmpeg arguments of settings, audio processing; see `prepare_audio`.
+    pub ffmpeg_command: Option<String>,
+    /// Hand the processed copy over with the transcript instead of deleting it.
+    pub keep_processed: Option<bool>,
+}
+
+/// Brings quiet speech up to an even loudness. The length, and so every timestamp, stays.
+const LOUDNESS: [&str; 2] = ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11"];
+
+/// A processed copy of the audio, deleted when the transcription is done with it unless it is kept.
+pub(crate) struct ProcessedAudio(PathBuf);
+
+impl ProcessedAudio {
+    /// Leaves the file to whoever gets its path.
+    pub(crate) fn keep(mut self) -> String {
+        std::mem::take(&mut self.0).to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for ProcessedAudio {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
+}
+
+/// Runs the audio processing of the settings, the user's own ffmpeg arguments and then the loudness
+/// switch, and points `options` at the result: a 16 kHz mono WAV that lives as long as the returned
+/// guard. The recording itself is never changed. Here and not in the server, whose API would
+/// otherwise run any ffmpeg command it is sent, and whose own processing leaves no file to listen to.
+pub(crate) async fn prepare_audio(options: &mut TranscribeOptions) -> Result<Option<ProcessedAudio>, CommandError> {
+    let failed = |code: &str, reason: String| CommandError {
+        code: code.to_string(),
+        message: reason,
+    };
+    let mut steps = Vec::new();
+    if let Some(command) = options.ffmpeg_command.as_deref().filter(|command| !command.trim().is_empty()) {
+        let code = "custom_command_failed";
+        let args = shlex::split(command).ok_or_else(|| failed(code, format!("a quote is not closed: {command}")))?;
+        steps.push((code, args));
+    }
+    if options.normalize_loudness == Some(true) {
+        steps.push(("internal_error", LOUDNESS.map(str::to_string).to_vec()));
+    }
+
+    let mut processed: Option<ProcessedAudio> = None;
+    for (code, args) in steps {
+        let input = processed
+            .as_ref()
+            .map_or_else(|| PathBuf::from(&options.path), |step| step.0.clone());
+        let output = crate::ffmpeg::get_vibe_temp_folder().join(format!("processed-{}.wav", uuid::Uuid::new_v4()));
+        // The guard is made before ffmpeg starts, so a failed or abandoned run leaves no file either.
+        let step = tauri::async_runtime::spawn_blocking(move || {
+            let step = ProcessedAudio(output);
+            crate::ffmpeg::normalize(input, step.0.clone(), Some(args)).map(|()| step)
+        })
+        .await
+        .map_err(|error| failed(code, error.to_string()))?
+        .map_err(|error| failed(code, format!("{error:#}")))?;
+        processed = Some(step);
+    }
+    if let Some(processed) = &processed {
+        options.path = processed.0.to_string_lossy().into_owned();
+        options.normalize_loudness = None;
+    }
+    Ok(processed)
 }
 
 /// Payload of the `transcribe_warning` event: the transcription carries on, minus something asked for.
@@ -155,7 +205,7 @@ fn is_busy(error: &eyre::Error) -> bool {
 #[tauri::command]
 pub async fn transcribe(
     app_handle: tauri::AppHandle,
-    options: TranscribeOptions,
+    mut options: TranscribeOptions,
     server_state: State<'_, Mutex<ServerState>>,
 ) -> Result<Transcript, CommandError> {
     // Validate file exists before attempting transcription
@@ -194,6 +244,21 @@ pub async fn transcribe(
     let _listener = ListenGuard(app_handle.clone(), listener);
 
     let start = std::time::Instant::now();
+    let cancelled = || {
+        tracing::debug!("transcription aborted by user");
+        let _ = set_progress_bar(&app_handle, None);
+        Ok(Transcript {
+            processing_time_sec: start.elapsed().as_secs(),
+            segments: Vec::new(),
+            processed_path: None,
+        })
+    };
+
+    let processed = tokio::select! {
+        biased;
+        _ = abort.notified() => return cancelled(),
+        processed = prepare_audio(&mut options) => processed?,
+    };
 
     // The request (upload, then server-side decode and diarization until the first
     // response byte) can take minutes too; dropping it on abort closes the connection.
@@ -202,14 +267,7 @@ pub async fn transcribe(
     let stream = match retry_while_busy(attempt, &abort, BUSY_RETRY_INTERVAL, BUSY_RETRY_DEADLINE).await {
         Some(Ok(stream)) => stream,
         Some(Err(e)) => return Err(transcribe_error(&server_state, e).await),
-        None => {
-            tracing::debug!("transcription aborted by user");
-            let _ = set_progress_bar(&app_handle, None);
-            return Ok(Transcript {
-                processing_time_sec: start.elapsed().as_secs(),
-                segments: Vec::new(),
-            });
-        }
+        None => return cancelled(),
     };
 
     tokio::pin!(stream);
@@ -290,9 +348,12 @@ pub async fn transcribe(
     }
 
     let elapsed = start.elapsed();
+    // A cancelled run keeps none: its lines may give way to the ones that were there before.
+    let kept = processed.filter(|_| completed && options.keep_processed == Some(true));
     let transcript = Transcript {
         processing_time_sec: elapsed.as_secs(),
         segments,
+        processed_path: kept.map(ProcessedAudio::keep),
     };
 
     Ok(transcript)
@@ -314,6 +375,127 @@ mod tests {
 
     fn error_code(error: &eyre::Report) -> Option<&str> {
         error.downcast_ref::<ServerApiError>().map(|e| e.code.as_str())
+    }
+
+    /// One second of 16 kHz audio, in a folder whose name is as awkward as a user's can be.
+    fn second_of_audio() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dibe שלו {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a talk.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+        (0..16_000).for_each(|sample| wav.write_sample((sample % 100) as i16 * 50).unwrap());
+        wav.finalize().unwrap();
+        path
+    }
+
+    fn options(path: &std::path::Path, command: Option<&str>) -> TranscribeOptions {
+        serde_json::from_value(serde_json::json!({ "path": path, "ffmpeg_command": command })).unwrap()
+    }
+
+    /// The box in the settings was once saved and never used.
+    #[tokio::test]
+    async fn the_custom_command_is_run_over_a_copy_of_the_audio() {
+        if crate::ffmpeg::find_ffmpeg_path().is_none() {
+            return; // Nothing to run it with on this machine.
+        }
+        let audio = second_of_audio();
+        let mut options = options(&audio, Some(r#"-af "atrim=end=0.5, highpass=f=100""#));
+
+        let processed = prepare_audio(&mut options)
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+
+        assert_ne!(options.path, audio.to_string_lossy(), "the server gets the processed copy");
+        assert_eq!(hound::WavReader::open(&options.path).unwrap().len(), 8_000);
+        assert_eq!(
+            hound::WavReader::open(&audio).unwrap().len(),
+            16_000,
+            "the recording is as it was"
+        );
+        drop(processed);
+        assert!(
+            !std::path::Path::new(&options.path).exists(),
+            "the copy goes with the transcription"
+        );
+        std::fs::remove_dir_all(audio.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_a_command_the_audio_is_sent_as_it_is() {
+        for command in [None, Some(""), Some("  ")] {
+            let mut options = options(std::path::Path::new("/a/talk.wav"), command);
+            assert!(matches!(prepare_audio(&mut options).await, Ok(None)), "{command:?}");
+            assert_eq!(options.path, "/a/talk.wav");
+        }
+    }
+
+    /// Peak of a 16-bit WAV, of 32767.
+    fn peak(path: &str) -> u16 {
+        let mut wav = hound::WavReader::open(path).unwrap();
+        wav.samples::<i16>()
+            .map(|sample| sample.unwrap().unsigned_abs())
+            .max()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_loudness_switch_is_part_of_the_copy_and_not_done_again_by_the_server() {
+        if crate::ffmpeg::find_ffmpeg_path().is_none() {
+            return;
+        }
+        let audio = second_of_audio();
+        // After the user's command: what it made quiet comes out loud, at the length it left.
+        let mut options = options(&audio, Some("-af atrim=end=0.5,volume=0.01"));
+        options.normalize_loudness = Some(true);
+
+        let processed = prepare_audio(&mut options)
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+
+        assert_eq!(options.normalize_loudness, None);
+        assert_eq!(hound::WavReader::open(&options.path).unwrap().len(), 8_000);
+        assert!(peak(&options.path) > 2_000, "{}", peak(&options.path));
+        drop(processed);
+        std::fs::remove_dir_all(audio.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_is_kept_outlives_the_transcription() {
+        if crate::ffmpeg::find_ffmpeg_path().is_none() {
+            return;
+        }
+        let audio = second_of_audio();
+        let mut options = options(&audio, Some("-af highpass=f=100"));
+
+        let kept = prepare_audio(&mut options).await.ok().flatten().unwrap().keep();
+
+        assert_eq!(kept, options.path);
+        assert!(std::path::Path::new(&kept).exists());
+        std::fs::remove_file(kept).unwrap();
+        std::fs::remove_dir_all(audio.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_command_ffmpeg_refuses_is_the_users_error_to_read() {
+        if crate::ffmpeg::find_ffmpeg_path().is_none() {
+            return;
+        }
+        let audio = second_of_audio();
+        for command in ["-af nosuchfilter", r#"-af "highpass"#] {
+            let mut options = options(&audio, Some(command));
+            let Err(error) = prepare_audio(&mut options).await else {
+                panic!("{command} was accepted")
+            };
+            assert_eq!(error.code, "custom_command_failed", "{}", error.message);
+            assert_eq!(options.path, audio.to_string_lossy());
+        }
+        std::fs::remove_dir_all(audio.parent().unwrap()).unwrap();
     }
 
     #[tokio::test]

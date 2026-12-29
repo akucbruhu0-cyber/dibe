@@ -468,8 +468,6 @@
 	"savedProjects": "Uložené projekty",
 	"deleteAllProjects": "Smazat všechny projekty",
 	"deleteAllProjectsInfo": "Odstraní {count} uložených projektů ze složky projektů.",
-	"deleteAllProjectsBody": "Smazat všech {count} uložených projektů? Jejich přepisy a kopie zvuku budou odstraněny. Tuto akci nelze vrátit zpět.",
-	"deleteAllProjectsDone": "Smazáno {count} projektů",
 	"deleteAllProjectsFailed": "{count} projektů se nepodařilo smazat",
 	"noProjectsYet": "Zatím nic uloženo",
 	"resizeSidebar": "Změnit šířku postranního panelu",

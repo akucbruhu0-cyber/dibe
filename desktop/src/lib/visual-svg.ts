@@ -1,4 +1,4 @@
-import { visualDirection, type Visual } from './visuals'
+import { flowNotes, visualDirection, type Visual } from './visuals'
 
 /**
  * A summary's visual as one standalone SVG, labels included, for files: inline in HTML (and so in the
@@ -141,8 +141,14 @@ function flow(c: Canvas, visual: Of<'flow'>, y: number) {
 			y += 24
 		}
 		const color = colorOf(level)
-		// Boxes of one layer side by side, wrapping onto more rows when they don't fit.
-		const boxes = names.map((name) => ({ name, width: Math.min(widthOf(name, size) + 28, INNER) }))
+		// Boxes of one layer side by side, wrapping onto more rows when they don't fit. A box holds the
+		// branch label that leads to it (small, above) and its arrows back (small, below).
+		const boxes = names.map((name) => {
+			const { into, back } = flowNotes(visual, name, level)
+			const notes = [...(into ? [into] : []), ...back]
+			const width = Math.min(Math.max(widthOf(name, size), ...notes.map((note) => widthOf(note, 11))) + 28, INNER)
+			return { name, into, back, width, height: 36 + notes.length * 15 }
+		})
 		const rows: (typeof boxes)[] = [[]]
 		for (const box of boxes) {
 			const row = rows[rows.length - 1]
@@ -154,11 +160,22 @@ function flow(c: Canvas, visual: Of<'flow'>, y: number) {
 			const total = row.reduce((sum, b) => sum + b.width, 0) + (row.length - 1) * 8
 			let from = (SVG_WIDTH - total) / 2
 			for (const box of row) {
-				c.rect(from, y, box.width, 36, `rx="12" fill="${color}1f" stroke="${color}" stroke-opacity="0.6"`)
-				c.text(c.rtl ? SVG_WIDTH - from - box.width / 2 : from + box.width / 2, y + 23, box.name, { size, center: true })
+				c.rect(from, y, box.width, box.height, `rx="12" fill="${color}1f" stroke="${color}" stroke-opacity="0.6"`)
+				const mid = c.rtl ? SVG_WIDTH - from - box.width / 2 : from + box.width / 2
+				let line = y + 8
+				if (box.into) {
+					c.text(mid, line + 11, box.into, { size: 11, fill: c.ink.muted, center: true })
+					line += 15
+				}
+				c.text(mid, line + 15, box.name, { size, center: true })
+				line += 20
+				for (const note of box.back) {
+					c.text(mid, line + 11, note, { size: 11, fill: c.ink.muted, center: true })
+					line += 15
+				}
 				from += box.width + 8
 			}
-			y += 36 + 8
+			y += Math.max(...row.map((b) => b.height)) + 8
 		}
 	})
 	return y

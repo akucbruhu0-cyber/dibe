@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { FolderOpen, Link2, Mic, Pause, Play, Plus, Square, Upload, X } from 'lucide-react'
 import { siFacebook, siInstagram, siTiktok, siX, siYoutube } from 'simple-icons'
 import { useEffect, useRef, useState } from 'react'
+import { processesAudio } from '~/lib/audio-processing'
 import { m } from '~/paraglide/messages.js'
 import AudioDeviceInput from '~/components/audio-device-input'
 import { Button } from '~/components/ui/button'
@@ -154,6 +155,16 @@ function RecordPanel() {
 				<AudioDeviceInput type="input" devices={recording.devices} device={recording.inputDevice} setDevice={recording.setInputDevice} />
 				<AudioDeviceInput type="output" devices={recording.devices} device={recording.outputDevice} setDevice={recording.setOutputDevice} />
 			</div>
+			{/* Said before the recording, not after it: by then the wait can no longer be avoided. */}
+			{processesAudio(preference.ffmpegOptions) && (
+				<p role="status" className="flex items-center gap-2.5 text-[13px] text-foreground">
+					<span aria-hidden className="relative flex h-2.5 w-2.5 shrink-0">
+						<span className="absolute inset-0 rounded-full bg-amber-500 opacity-60 motion-safe:animate-ping" />
+						<span className="relative h-2.5 w-2.5 rounded-full bg-amber-500" />
+					</span>
+					{m.audioProcessingWarning()}
+				</p>
+			)}
 			{/* Quiet until pressed: forest, filled, no glow. Nothing is working yet. */}
 			<Button
 				variant="dark"
