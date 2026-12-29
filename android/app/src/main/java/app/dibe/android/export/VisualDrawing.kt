@@ -12,6 +12,8 @@ import android.text.StaticLayout
 import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import app.dibe.android.ui.transcript.Visual
+import app.dibe.android.ui.transcript.backNotes
+import app.dibe.android.ui.transcript.branchLabels
 import app.dibe.android.ui.transcript.rtl
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
@@ -164,7 +166,9 @@ internal class VisualDrawing(
                 y += 18f
             }
             // Boxes in rows, each row centred.
-            val boxes = names.map { name ->
+            val boxes = names.map { step ->
+                // The branch that leads here over the step, a way back under it: one centred block.
+                val name = (listOfNotNull(flow.branchLabels(step).takeIf { it.isNotEmpty() }?.joinToString(" / ")) + step + flow.backNotes(step)).joinToString("\n")
                 val l = layout(name, 10f, INK, regular, minOf(inner - 16f, layout(name, 10f, INK, regular, inner).let { lay -> (0 until lay.lineCount).maxOf { lay.getLineWidth(it) } } + 2f), center = true)
                 l to l.width + 16f
             }

@@ -309,7 +309,7 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
                 },
                 onEdit = { editing = it },
                 modifier = body,
-                // Only a recording recovered after the app died has no model yet; an empty result from a
+                // No model: the transcription failed, or the app died before it. An empty result from a
                 // model just means no speech, which "transcribe it now" would not change.
                 onTranscribe = vm::transcribeAudio.takeIf { state.player != null && record.modelPath == null },
                 transcribing = state.transcribing,
@@ -343,7 +343,7 @@ fun TranscriptScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
         if (deleting) {
             ConfirmDialog(
                 title = stringResource(R.string.lib_delete_title),
-                text = stringResource(R.string.lib_delete_body, record.name),
+                text = stringResource(R.string.trash_delete_body, record.name),
                 confirm = stringResource(R.string.lib_delete),
                 onConfirm = {
                     deleting = false

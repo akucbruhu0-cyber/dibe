@@ -44,33 +44,48 @@ class AiClient(
         files: List<Attachment> = emptyList(),
     ): String {
         if (record.segments.isEmpty()) throw AiException(AiException.Kind.BAD_RESPONSE, "The transcript is empty")
-        val template = settings.summaryPrompt.let { if (VisualPass.appliesTo(settings.preset)) "${VisualPass.TABLE_RULE}\n\n$it" else it }
+        val template = settings.summaryPrompt
+        val withVisuals = Prompts.visualsApply(settings.preset)
+        val system = Prompts.summarySystem(uiLanguage, withVisuals)
         val speakers = speakersOf(record)
         fun fill(transcript: String) = fillPrompt(template, transcript = transcript, language = uiLanguage, speakers = speakers)
         // Attached text shares the context with the transcript, so it is part of what every piece must fit beside.
         val frame = inlineTextFiles(fill(""), files)
         transcriptRoom(frame, files, settings.contextTokens)
-        val chunks = chunkLines(transcriptText(record, speakerLabel).split("\n"), frame, settings.contextTokens)
+        // The final request's system message is the longest a piece travels with.
+        val chunks = chunkLines(transcriptText(record, speakerLabel).split("\n"), "$system\n$frame", settings.contextTokens)
         var source = chunks[0]
         if (chunks.size > 1) {
             // The model sees the partial summaries as the transcript, so the user's prompt still applies.
-            val parts = chunks.map { complete(settings, fill(it)).jsTrim() }
+            val partSystem = Prompts.partSystem(uiLanguage)
+            val parts = chunks.map { complete(settings, fill(it), system = partSystem).jsTrim() }
             source = parts.withIndex().joinToString("\n\n") { (index, part) -> "--- Part ${index + 1} of ${parts.size} ---\n$part" }
         }
-        return complete(settings, inlineTextFiles(fill(source), files), files).jsTrim().ifEmpty {
+        val answer = complete(settings, inlineTextFiles(fill(source), files), files, system)
+        // A translation is asked for no scores, so nothing in it is a visual to judge.
+        return (if (withVisuals) applyScores(answer, final = true).text else answer).jsTrim().ifEmpty {
             throw AiException(AiException.Kind.BAD_RESPONSE, "The model returned an empty summary")
         }
     }
 
     /**
-     * [summary] with charts and diagrams added under its headings (see [VisualPass]). The transcript
-     * goes along as far as it fits beside the summary; a long one is cut, the summary still carries it.
-     * Throws [AiException].
+     * The model's answer to the manual "Add a chart": one visual of [kind] showing [request], for
+     * [insertManualVisual] to place in [summary] as it is by then; empty when the recording holds nothing
+     * that fits. The transcript goes along as far as it fits beside the summary. Throws [AiException].
      */
-    suspend fun visualize(record: TranscriptRecord, summary: String, settings: AiSettings, uiLanguage: String, speakerLabel: String = "Speaker"): String {
-        val template = VisualPass.PROMPT.replace("{summary}", summary)
-        val transcript = chunkLines(transcriptText(record, speakerLabel).split("\n"), fillPrompt(template, transcript = "", language = uiLanguage), settings.contextTokens)[0]
-        return VisualPass.merge(summary, complete(settings, fillPrompt(template, transcript = transcript, language = uiLanguage)))
+    suspend fun addVisual(
+        record: TranscriptRecord,
+        summary: String,
+        kind: VisualKind,
+        request: String,
+        settings: AiSettings,
+        uiLanguage: String,
+        speakerLabel: String = "Speaker",
+    ): String {
+        val system = Prompts.summarySystem(uiLanguage, withVisuals = false)
+        val frame = Prompts.manualRequest(kind, request, summary, "", uiLanguage)
+        val transcript = chunkLines(transcriptText(record, speakerLabel).split("\n"), "$system\n$frame", settings.contextTokens)[0]
+        return complete(settings, Prompts.manualRequest(kind, request, summary, transcript, uiLanguage), system = system)
     }
 
     /** Answer to a question about [record], with its earlier thread as context. Throws [AiException]. */
@@ -85,8 +100,9 @@ class AiClient(
         if (question.jsTrim().isEmpty()) throw AiException(AiException.Kind.BAD_RESPONSE, "The question is empty")
         val attached = inlineTextFiles("", files)
         transcriptRoom(attached, files, settings.contextTokens)
-        val prompt = askPrompt(record, question, settings.contextTokens, uiLanguage, speakerLabel, utf8Bytes(attached))
-        return complete(settings, inlineTextFiles(prompt, files), files).jsTrim().ifEmpty {
+        val prompt = askPrompt(record, question, settings.contextTokens, speakerLabel, utf8Bytes(attached))
+        val answer = complete(settings, inlineTextFiles(prompt, files), files, Prompts.askSystem(uiLanguage))
+        return applyScores(answer, final = true).text.jsTrim().ifEmpty {
             throw AiException(AiException.Kind.BAD_RESPONSE, "The model returned an empty answer")
         }
     }
@@ -123,7 +139,8 @@ class AiClient(
         return AiModels.ordered(platform, models, official)
     }
 
-    private suspend fun complete(settings: AiSettings, prompt: String, files: List<Attachment> = emptyList()): String {
+    /** One request; [system] (omitted when empty) carries the fixed rules, [prompt] the task and its material. */
+    private suspend fun complete(settings: AiSettings, prompt: String, files: List<Attachment> = emptyList(), system: String = ""): String {
         val model = settings.model.ifBlank { defaultModel(settings.platform) }
         val maxTokens = outputTokens(settings.contextTokens)
         return when (settings.platform) {
@@ -131,6 +148,7 @@ class AiClient(
                 val body = buildJsonObject {
                     put("model", model)
                     put("prompt", prompt)
+                    if (system.isNotEmpty()) put("system", system)
                     put("stream", false)
                     ollamaImages(files)?.let { put("images", it) }
                     putJsonObject("options") {
@@ -143,19 +161,19 @@ class AiClient(
             }
             AiPlatform.CLAUDE -> {
                 if (settings.claudeApiKey.isBlank()) throw AiException(AiException.Kind.NO_KEY, "Claude: no API key")
-                val body = chatBody(model, maxTokens, messageContent(AiPlatform.CLAUDE, prompt, files))
+                val body = chatBody(model, maxTokens, messageContent(AiPlatform.CLAUDE, prompt, files), system, claude = true)
                 val response = request(claudeUrl, claudeHeaders(settings), body, "Claude")
                 response.field("content").item(0).field("text").string() ?: ""
             }
             AiPlatform.OPENAI -> {
                 val base = openAiBase(settings)
-                val body = chatBody(model, maxTokens, messageContent(AiPlatform.OPENAI, prompt, files))
+                val body = chatBody(model, maxTokens, messageContent(AiPlatform.OPENAI, prompt, files), system)
                 openAiCompatible(base, settings.openaiApiKey, body, "OpenAI")
             }
             AiPlatform.GEMINI -> {
                 if (settings.geminiApiKey.isBlank()) throw AiException(AiException.Kind.NO_KEY, "Gemini: no API key")
                 // Google serves Gemini behind an OpenAI-compatible API, so it shares that client.
-                val body = chatBody(model, maxTokens, messageContent(AiPlatform.GEMINI, prompt, files))
+                val body = chatBody(model, maxTokens, messageContent(AiPlatform.GEMINI, prompt, files), system)
                 openAiCompatible(geminiBaseUrl, settings.geminiApiKey, body, "Gemini")
             }
         }
@@ -177,11 +195,17 @@ class AiClient(
         return settings.openaiBaseUrl.ifBlank { OPENAI_BASE_URL }
     }
 
-    private fun chatBody(model: String, maxTokens: Int, content: JsonElement) = buildJsonObject {
+    /** Claude takes [system] as a top-level field; OpenAI-compatible APIs as the first message. */
+    private fun chatBody(model: String, maxTokens: Int, content: JsonElement, system: String, claude: Boolean = false) = buildJsonObject {
         put("model", model)
         put("max_tokens", maxTokens)
         put("stream", false)
+        if (claude && system.isNotEmpty()) put("system", system)
         putJsonArray("messages") {
+            if (!claude && system.isNotEmpty()) addJsonObject {
+                put("role", "system")
+                put("content", system)
+            }
             addJsonObject {
                 put("role", "user")
                 put("content", content)
@@ -349,12 +373,14 @@ class AiClient(
         fun speakersOf(record: TranscriptRecord): String =
             record.speakerNames.orEmpty().entries.sortedBy { it.key.toIntOrNull() ?: Int.MAX_VALUE }.joinToString(", ") { it.value }
 
-        /** The desktop's question prompt (use-summaries.ts `ask`). [attachedBytes] is what attached files add to it. */
+        /**
+         * The desktop's question request (use-summaries.ts `ask`); its instructions are [Prompts.askSystem].
+         * [attachedBytes] is what attached files add to it.
+         */
         fun askPrompt(
             record: TranscriptRecord,
             question: String,
             contextTokens: Int,
-            uiLanguage: String,
             speakerLabel: String,
             attachedBytes: Int = 0,
         ): String {
@@ -365,8 +391,6 @@ class AiClient(
             val context = if (fits) transcript else record.summary ?: transcript.take(maxOf(0, budget))
             val history = record.thread.orEmpty().joinToString("\n\n") { "Q: ${it.question}\nA: ${it.answer}" }
             return listOf(
-                "Answer the question about this transcript in $uiLanguage, using markdown. Be direct and specific; quote the transcript where it helps. If the transcript does not say, say so.",
-                VisualPass.ASK.replace("{language}", uiLanguage),
                 "Transcript${if (fits) "" else " (summary)"}:\n\"\"\"\n$context\n\"\"\"",
                 if (history.isNotEmpty()) "Earlier questions:\n$history" else "",
                 "Question: ${question.jsTrim()}",

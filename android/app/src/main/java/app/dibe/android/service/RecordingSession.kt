@@ -20,6 +20,7 @@ import app.dibe.android.app
 import app.dibe.android.audio.AudioCapture
 import app.dibe.android.audio.SAMPLE_RATE
 import app.dibe.android.audio.WavWriter
+import app.dibe.android.data.Meeting
 import app.dibe.android.data.Segment
 import app.dibe.android.data.TranscriptEntry
 import app.dibe.android.data.TranscriptRecord
@@ -366,15 +367,7 @@ internal class RecordingSession(
         val meeting = if (settings.calendarNames) {
             withContext(Dispatchers.IO) { context.meetingAt(startedAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), endedAt) }
         } else null
-        val record = TranscriptRecord(
-            name = meeting?.let { TranscriptStore.toFileStem(it.title) } ?: recordingName(startedAt),
-            sourcePath = file.path,
-            createdAt = isoNow(),
-            language = settings.language,
-            modelPath = model.file.path,
-            segments = segments,
-            meeting = meeting,
-        )
+        val record = recordingRecord(startedAt, file, model.file, settings.language, segments, meeting, failed = problem != null)
         val entry = try {
             app.store.save(record, file.takeIf { keepAudio })
         } catch (e: IOException) {
@@ -401,3 +394,26 @@ internal class RecordingSession(
 
     private fun centis(seconds: Double) = (seconds * 100).roundToLong()
 }
+
+/**
+ * The record of a finished recording. When its transcription [failed] it names no model, as none
+ * transcribed all of its audio: from that the transcript screen says so and offers to try again
+ * ([app.dibe.android.ui.transcript.missingText]), until [FileJob] fills it and names the model that did.
+ */
+internal fun recordingRecord(
+    startedAt: LocalDateTime,
+    file: File,
+    model: File,
+    language: String,
+    segments: List<Segment>,
+    meeting: Meeting?,
+    failed: Boolean,
+) = TranscriptRecord(
+    name = meeting?.let { TranscriptStore.toFileStem(it.title) } ?: recordingName(startedAt),
+    sourcePath = file.path,
+    createdAt = isoNow(),
+    language = language,
+    modelPath = model.path.takeUnless { failed },
+    segments = segments,
+    meeting = meeting,
+)

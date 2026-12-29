@@ -28,6 +28,16 @@ fun Context.appLanguage(): AppLanguage {
     }
 }
 
+/**
+ * The language the AI writes in: the UI's, by its English name ("Hebrew"). Read from the choice itself:
+ * on API 29–32 the app's own resources stay in the phone's language, and the default locale follows the
+ * choice only from an activity's start until the phone's next configuration change.
+ */
+fun Context.aiLanguage(): String = aiLanguage(appLanguage(), resources.configuration.locales[0])
+
+internal fun aiLanguage(chosen: AppLanguage, phone: Locale): String =
+    (if (chosen == AppLanguage.SYSTEM) phone else Locale.forLanguageTag(chosen.tag)).getDisplayLanguage(Locale.ENGLISH)
+
 /** Android 13+ recreates the activity itself; older releases are recreated here to re-run [withAppLanguage]. */
 fun Activity.setAppLanguage(language: AppLanguage) {
     if (Build.VERSION.SDK_INT >= 33) {

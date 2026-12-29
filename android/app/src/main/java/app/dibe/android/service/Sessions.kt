@@ -78,7 +78,7 @@ class Sessions(private val context: Context) {
         if (current != null && current.phase in ACTIVE_FILE_PHASES) return false
         if (recordingState.value.phase != RecordingPhase.IDLE) return false
         // A placeholder: FileJob asks the provider for the real name off the main thread.
-        val job = FileJobState(uri.lastPathSegment ?: "audio", FilePhase.DECODING, targetId = targetId)
+        val job = FileJobState(uri.lastPathSegment ?: "audio", FilePhase.DECODING, targetId = targetId, uri = uri)
         if (!fileState.compareAndSet(current, job)) return false
         // No persistable grant: the intent's grant lasts while the service copies the file, which is all it needs.
         val intent = DibeService.intent(context, DibeService.ACTION_FILE)

@@ -160,7 +160,7 @@ class DibeService : LifecycleService() {
         lifecycleScope.launch {
             try {
                 session.run()?.let { entry ->
-                    notifications.ready(entry)
+                    notifications.saved(entry, failed = sessions.recordingState.value.error != null)
                     // Side by side: the store finds a project by its pre-rename id, so the summary lands either way.
                     chore { app.autoTitle(entry.id) }
                     chore { app.autoSummarize(entry.id) }
@@ -200,7 +200,7 @@ class DibeService : LifecycleService() {
         val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             try {
                 FileJob(this@DibeService, uri, force, intent.getStringExtra(EXTRA_TARGET)).run()?.let { entry ->
-                    notifications.ready(entry)
+                    notifications.saved(entry)
                     // Imported files and re-transcribed recordings are titled too while they keep the app's name.
                     chore { app.autoTitle(entry.id) }
                     chore { app.autoSummarize(entry.id) }

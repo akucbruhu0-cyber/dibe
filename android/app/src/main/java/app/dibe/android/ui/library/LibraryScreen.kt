@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -27,6 +28,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoDelete
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
@@ -86,6 +88,7 @@ import app.dibe.android.R
 import app.dibe.android.app
 import app.dibe.android.data.TranscriptEntry
 import app.dibe.android.data.TranscriptStore
+import app.dibe.android.data.TrashEntry
 import app.dibe.android.service.Sessions
 import app.dibe.android.ui.components.hairlineBorder
 import app.dibe.android.ui.components.shellBarColors
@@ -110,13 +113,17 @@ data class LibraryUiState(
     val total: Int = 0,
     val groups: List<Pair<DayGroup, List<TranscriptEntry>>> = emptyList(),
     val refreshing: Boolean = false,
+    val trash: List<TrashEntry> = emptyList(),
 )
+
+/** A snackbar text, with [arg] for its `%1$s` when it has one. */
+data class LibraryMessage(@StringRes val text: Int, val arg: String? = null)
 
 class LibraryViewModel(private val store: TranscriptStore, private val sessions: Sessions) : ViewModel() {
     val query = TextFieldState()
     private val refreshing = MutableStateFlow(false)
     private val loaded = MutableStateFlow(false)
-    private val _errors = Channel<Int>(Channel.BUFFERED)
+    private val _errors = Channel<LibraryMessage>(Channel.BUFFERED)
     val errors = _errors.receiveAsFlow()
 
     val uiState: StateFlow<LibraryUiState> = combine(
@@ -124,10 +131,11 @@ class LibraryViewModel(private val store: TranscriptStore, private val sessions:
         snapshotFlow { query.text.toString().trim() },
         refreshing,
         loaded,
-    ) { entries, needle, refreshing, loaded ->
+        store.trash,
+    ) { entries, needle, refreshing, loaded, trash ->
         val zone = ZoneId.systemDefault()
         val shown = if (needle.isEmpty()) entries else entries.filter { it.name.contains(needle, ignoreCase = true) }
-        LibraryUiState(loaded, entries.size, groupByDay(shown, LocalDate.now(zone), zone), refreshing)
+        LibraryUiState(loaded, entries.size, groupByDay(shown, LocalDate.now(zone), zone), refreshing, trash)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
     init {
@@ -148,7 +156,7 @@ class LibraryViewModel(private val store: TranscriptStore, private val sessions:
     /** False, with the reason shown, while [id]'s own audio is transcribed into it: the job saves into that id. */
     fun canModify(id: String): Boolean {
         if (!sessions.isFilling(id)) return true
-        _errors.trySend(R.string.transcript_busy_transcribing)
+        _errors.trySend(LibraryMessage(R.string.transcript_busy_transcribing))
         return false
     }
 
@@ -162,13 +170,35 @@ class LibraryViewModel(private val store: TranscriptStore, private val sessions:
         viewModelScope.launch { attempt(R.string.history_delete_failed) { store.delete(id) } }
     }
 
+    /** Listing the trash purges what has expired since the last refresh. */
+    fun openTrash() {
+        viewModelScope.launch { attempt(R.string.history_refresh_failed) { store.refresh() } }
+    }
+
+    fun restore(entry: TrashEntry) {
+        viewModelScope.launch {
+            val restored = try {
+                store.restore(entry.trashId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!restored) _errors.send(LibraryMessage(R.string.trash_restore_failed, entry.name))
+        }
+    }
+
+    fun deleteForever(entry: TrashEntry) {
+        viewModelScope.launch { attempt(R.string.history_delete_failed) { store.deleteForever(entry.trashId) } }
+    }
+
     private suspend fun attempt(@StringRes error: Int, block: suspend () -> Unit) {
         try {
             block()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            _errors.send(error)
+            _errors.send(LibraryMessage(error))
         }
     }
 }
@@ -184,10 +214,13 @@ fun LibraryScreen(onOpen: (id: String) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(vm) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            vm.errors.collect { snackbar.showSnackbar(context.getString(it)) }
+            vm.errors.collect { snackbar.showSnackbar(if (it.arg == null) context.getString(it.text) else context.getString(it.text, it.arg)) }
         }
     }
-    LibraryContent(state, vm.query, snackbar, onOpen, vm::canModify, vm::rename, vm::delete, vm::refresh)
+    LibraryContent(
+        state, vm.query, snackbar, onOpen, vm::canModify, vm::rename, vm::delete, vm::refresh,
+        vm::openTrash, vm::restore, vm::deleteForever,
+    )
 }
 
 @Composable
@@ -200,8 +233,12 @@ private fun LibraryContent(
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onRefresh: () -> Unit,
+    onOpenTrash: () -> Unit = {},
+    onRestore: (TrashEntry) -> Unit = {},
+    onDeleteForever: (TrashEntry) -> Unit = {},
 ) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    var showTrash by rememberSaveable { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     val all = state.groups.flatMap { it.second }
@@ -209,8 +246,20 @@ private fun LibraryContent(
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         containerColor = Color.Transparent,
-        topBar = { LargeTopAppBar(title = { Text(stringResource(R.string.history_title)) }, colors = shellBarColors(), scrollBehavior = scroll) },
-        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            LargeTopAppBar(
+                title = { Text(stringResource(R.string.history_title)) },
+                actions = {
+                    IconButton(onClick = { showTrash = true; onOpenTrash() }) {
+                        Icon(Icons.Outlined.AutoDelete, contentDescription = stringResource(R.string.trash_title))
+                    }
+                },
+                colors = shellBarColors(),
+                scrollBehavior = scroll,
+            )
+        },
+        // Above the keyboard. The open trash sheet covers this screen, so it shows the messages itself.
+        snackbarHost = { if (!showTrash) SnackbarHost(snackbar, Modifier.imePadding()) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (state.total > 0) SearchField(query, Modifier.widthIn(max = 720.dp).padding(horizontal = 16.dp, vertical = 4.dp))
@@ -267,7 +316,7 @@ private fun LibraryContent(
     all.find { it.id == deleting }?.let { entry ->
         ConfirmDialog(
             title = stringResource(R.string.lib_delete_title),
-            text = stringResource(R.string.lib_delete_body, entry.name),
+            text = stringResource(R.string.trash_delete_body, entry.name),
             confirm = stringResource(R.string.lib_delete),
             onConfirm = {
                 onDelete(entry.id)
@@ -276,6 +325,7 @@ private fun LibraryContent(
             onDismiss = { deleting = null },
         )
     }
+    if (showTrash) TrashSheet(state.trash, snackbar, onRestore, onDeleteForever, onDismiss = { showTrash = false })
 }
 
 private val DayGroup.label: Int

@@ -7,10 +7,6 @@ import app.dibe.android.ui.components.pastelButtonColors
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -207,17 +203,26 @@ private fun Flow(flow: Visual.Flow, progress: Float) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val color = Palette[level % Palette.size]
+                val small = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Content)
                 names.forEach { name ->
-                    Text(
-                        name,
+                    // The branch that leads here over the step; a way back under it.
+                    Column(
                         Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .background(color.copy(alpha = 0.10f))
                             .border(1.dp, color.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
-                        textAlign = TextAlign.Center,
-                    )
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        flow.branchLabels(name).takeIf { it.isNotEmpty() }?.let { labels ->
+                            Text(labels.joinToString(" / "), style = small, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center)
+                        }
+                        Text(name, style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content), textAlign = TextAlign.Center)
+                        flow.backNotes(name).forEach { note ->
+                            Text(note, style = small, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        }
+                    }
                 }
             }
         }
@@ -275,27 +280,6 @@ private fun Tree(tree: Visual.Tree) {
                         Text(stringResource(R.string.visual_start_over), Modifier.padding(start = 6.dp))
                     }
                 }
-            }
-        }
-    }
-}
-
-/** Shown while the visuals pass runs: the shape of a chart, breathing. */
-@Composable
-fun VisualSkeleton(modifier: Modifier = Modifier) {
-    val pulse by rememberInfiniteTransition(label = "skeleton").animateFloat(
-        0.35f, 0.8f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "pulse",
-    )
-    val shade = MaterialTheme.colorScheme.surfaceContainerHighest
-    Surface(
-        modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(stringResource(R.string.visual_drawing), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            listOf(0.9f, 0.6f, 0.75f, 0.4f).forEach { width ->
-                Box(Modifier.fillMaxWidth(width).height(10.dp).clip(CircleShape).graphicsLayer { alpha = pulse }.background(shade))
             }
         }
     }

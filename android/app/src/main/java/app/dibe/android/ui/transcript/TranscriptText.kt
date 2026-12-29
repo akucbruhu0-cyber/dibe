@@ -1,5 +1,7 @@
 package app.dibe.android.ui.transcript
 
+import androidx.annotation.StringRes
+import app.dibe.android.R
 import app.dibe.android.data.Segment
 import app.dibe.android.data.TranscriptRecord
 import app.dibe.android.export.ExportContent
@@ -96,3 +98,16 @@ fun plainText(record: TranscriptRecord, speakerLabel: String): String =
         val text = segment.text.trim()
         segment.speaker?.let { "${speakerName(it, speakerLabel, record.speakerNames)}: $text" } ?: text
     }
+
+/**
+ * Why a transcript has no text, or not all of it; null when nothing is missing. A record that names no
+ * model was never transcribed to its end: with a language the transcription was tried and failed (the
+ * lines heard live may be there), without one the app died while recording.
+ */
+@StringRes
+internal fun missingText(record: TranscriptRecord): Int? = when {
+    record.transcriptionFailed -> R.string.transcript_failed
+    record.segments.isNotEmpty() -> null
+    record.modelPath == null -> R.string.transcript_untranscribed
+    else -> R.string.transcript_empty
+}

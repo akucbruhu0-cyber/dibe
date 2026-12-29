@@ -36,7 +36,10 @@ import java.util.concurrent.ConcurrentHashMap
  * `audio.<ext>`, the same layout as the desktop store. Writes are atomic (temp file + rename).
  *
  * Like the desktop, listing reads folder names only, and a corrupt or foreign record reads as null.
- * [save], [rename] and [update] throw [IOException] when the disk refuses; [delete] is best-effort.
+ * [save], [rename], [update] and [delete] throw [IOException] when the disk refuses.
+ *
+ * [delete] moves a project to `root/Trash/<deletedAtMillis>__<id>` (the desktop's layout), where it
+ * stays [TRASH_TTL_MS]; [list] never sees it there since `Trash` holds no record of its own.
  */
 class TranscriptStore(private val root: File) {
     private val _entries = MutableStateFlow<List<TranscriptEntry>>(emptyList())
@@ -48,7 +51,14 @@ class TranscriptStore(private val root: File) {
     /** Newest first. Refreshed after every write. */
     val entries: StateFlow<List<TranscriptEntry>> = _entries.asStateFlow()
 
+    private val _trash = MutableStateFlow<List<TrashEntry>>(emptyList())
+    private val trashDir = File(root, TRASH)
+
+    /** Newest deletion first. Refreshed with [entries], expired ones purged first. */
+    val trash: StateFlow<List<TrashEntry>> = _trash.asStateFlow()
+
     suspend fun refresh() {
+        _trash.value = trashEntries(System.currentTimeMillis())
         _entries.value = withContext(Dispatchers.IO) { list() }
     }
 
@@ -72,14 +82,58 @@ class TranscriptStore(private val root: File) {
         return newId
     }
 
+    /** Moves the project into the trash; an unknown id is a no-op. */
     suspend fun delete(id: String) {
         writes.withLock {
             withContext(Dispatchers.IO) {
-                val folder = folder(id)
-                if (folder != null && !folder.deleteRecursively()) Log.w(TAG, "failed to delete transcript $id")
+                val folder = folder(id)?.takeIf { it.name != TRASH && it.exists() } ?: return@withContext
+                if (!trashDir.isDirectory && !trashDir.mkdirs()) throw IOException("cannot create $trashDir")
+                Files.move(folder.toPath(), File(trashDir, "${System.currentTimeMillis()}__${folder.name}").toPath())
             }
         }
         refresh()
+    }
+
+    /** What the trash holds at [now], after purging what has expired by then. */
+    suspend fun trashEntries(now: Long): List<TrashEntry> {
+        purgeTrash(now)
+        return withContext(Dispatchers.IO) {
+            trashDir.listFiles().orEmpty().filter { it.isDirectory }.mapNotNull { trashEntry(it.name) }.sortedByDescending { it.deletedAtMillis }
+        }
+    }
+
+    /** False when the entry is gone or a project already has its name (rename(2) would replace an empty folder, so that is checked first). */
+    suspend fun restore(trashId: String): Boolean {
+        val restored = writes.withLock {
+            withContext(Dispatchers.IO) {
+                val entry = trashEntry(trashId) ?: return@withContext false
+                val from = File(trashDir, trashId)
+                val to = File(root, entry.id)
+                from.isDirectory && !to.exists() && from.renameTo(to)
+            }
+        }
+        if (restored) refresh()
+        return restored
+    }
+
+    suspend fun deleteForever(trashId: String): Boolean {
+        val deleted = writes.withLock {
+            withContext(Dispatchers.IO) { trashEntry(trashId) != null && File(trashDir, trashId).let { it.exists() && it.deleteRecursively() } }
+        }
+        if (deleted) refresh()
+        return deleted
+    }
+
+    /** Deletes what has been in the trash [TRASH_TTL_MS] or longer at [now]; names not in the trash's format are left alone. */
+    suspend fun purgeTrash(now: Long) {
+        writes.withLock {
+            withContext(Dispatchers.IO) {
+                for (folder in trashDir.listFiles().orEmpty()) {
+                    val entry = trashEntry(folder.name) ?: continue
+                    if (now - entry.deletedAtMillis >= TRASH_TTL_MS && !folder.deleteRecursively()) Log.w(TAG, "failed to purge ${folder.name}")
+                }
+            }
+        }
     }
 
     suspend fun update(id: String, change: (TranscriptRecord) -> TranscriptRecord): TranscriptRecord =
@@ -115,13 +169,25 @@ class TranscriptStore(private val root: File) {
 
     /** Ids come from the UI and the share sheet; anything that could leave [root] is no id. */
     private fun folder(id: String): File? {
-        if (id.isEmpty() || id == "." || id == ".." || '/' in id || '\\' in id) return null
+        if (!isPlainName(id)) return null
         var current = id
         var hops = 0
         // Bounded, so a cycle of renames whose folders are all gone ends.
         while (!File(root, current).exists() && hops++ < moved.size) current = moved[current] ?: break
         return File(root, current)
     }
+
+    /** Null for anything but `<millis>__<plain id>`, so a trash id from the UI cannot leave the trash either. */
+    private fun trashEntry(trashId: String): TrashEntry? {
+        val match = TRASH_NAME.matchEntire(trashId) ?: return null
+        val (millis, id) = match.destructured
+        val deletedAt = millis.toLongOrNull() ?: return null
+        if (!isPlainName(id)) return null
+        val (name, createdAt) = parseStamp(id)
+        return TrashEntry(trashId, id, name, createdAt, deletedAt)
+    }
+
+    private fun isPlainName(id: String) = id.isNotEmpty() && id != "." && id != ".." && '/' !in id && '\\' !in id
 
     private fun readRecord(folder: File): TranscriptRecord? =
         try {
@@ -229,6 +295,9 @@ class TranscriptStore(private val root: File) {
 
     internal companion object {
         const val RECORD = "transcript.vibe.json"
+        const val TRASH = "Trash"
+        const val TRASH_TTL_MS = 24L * 60 * 60 * 1000
+        private val TRASH_NAME = Regex("(\\d+)__(.+)")
         private const val AUDIO = "audio"
         private const val TAG = "TranscriptStore"
         private const val EPOCH_ISO = "1970-01-01T00:00:00.000Z"
@@ -382,3 +451,12 @@ class TranscriptStore(private val root: File) {
         private fun JsonObject.number(key: String): Double? = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
     }
 }
+
+/** A deleted project in the trash; [id] is the name it gets back on restore. */
+data class TrashEntry(
+    val trashId: String,
+    val id: String,
+    val name: String,
+    val createdAtMillis: Long,
+    val deletedAtMillis: Long,
+)

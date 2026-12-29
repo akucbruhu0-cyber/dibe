@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package app.dibe.android.ui.transcript
 
@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.InsertChart
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Tune
@@ -46,17 +47,22 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -79,7 +85,10 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.dibe.android.R
+import app.dibe.android.ai.AddVisualResult
 import app.dibe.android.ai.AiPresets
+import app.dibe.android.ai.AiTaskState
+import app.dibe.android.ai.VisualKind
 import app.dibe.android.data.AiThreadEntry
 import app.dibe.android.data.Segment
 import app.dibe.android.data.TranscriptRecord
@@ -98,6 +107,8 @@ interface SummaryActions {
     fun cancelSummary() {}
     fun ask(question: String) {}
     fun removeQuestion(index: Int) {}
+    fun addVisual(kind: VisualKind, request: String) {}
+    fun clearVisualResult() {}
 }
 
 /** The Summary tab: the summary, then the questions asked about this transcript with their answers. */
@@ -119,6 +130,10 @@ internal fun SummaryPane(
     var preset by rememberSaveable(state.aiPreset) { mutableStateOf(state.aiPreset) }
     val thread = record.thread.orEmpty()
     val canSummarize = state.aiReady && record.segments.isNotEmpty()
+    var addingVisual by rememberSaveable { mutableStateOf(false) }
+    if (addingVisual) {
+        AddVisualSheet(state.ai, actions) { addingVisual = false }
+    }
 
     // Follow the conversation the way a chat does: the newest answer comes into view, unless a search holds the reader.
     LaunchedEffect(thread.size, state.asking) {
@@ -144,7 +159,7 @@ internal fun SummaryPane(
                 GlowBehind(
                     Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
-                    active = state.summarizing || state.visualizing,
+                    active = state.summarizing,
                     fill = MaterialTheme.colorScheme.surface,
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -168,7 +183,6 @@ internal fun SummaryPane(
                             SectionLabel(stringResource(R.string.summary_title))
                             SelectionContainer { MarkdownText(summary, find = find) }
                         }
-                        if (state.visualizing) VisualSkeleton()
                     }
                 }
             }
@@ -180,12 +194,17 @@ internal fun SummaryPane(
                     IconButton(onClick = { onShare(summary) }) {
                         Icon(Icons.Outlined.Share, contentDescription = stringResource(R.string.lib_share))
                     }
-                    if (canSummarize && !state.summarizing && !state.visualizing) {
+                    if (canSummarize && !state.summarizing) {
                         PresetPicker(preset, state.aiPreset == AiPresets.CUSTOM) { preset = it }
                         TextButton(onClick = { actions.summarize(preset) }) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(6.dp))
                             Text(stringResource(R.string.summary_again))
+                        }
+                        TextButton(onClick = { addingVisual = true }) {
+                            Icon(Icons.Outlined.InsertChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(stringResource(R.string.add_visual))
                         }
                     }
                 }
@@ -223,6 +242,74 @@ internal fun SummaryPane(
             }
         }
     }
+}
+
+/** "Add a chart": the user picks the kind and says what it shows; it lands under the matching heading. */
+@Composable
+private fun AddVisualSheet(task: AiTaskState, actions: SummaryActions, onDismiss: () -> Unit) {
+    var kind by rememberSaveable { mutableStateOf(VisualKind.BAR) }
+    val request = rememberTextFieldState()
+    val dismiss = {
+        actions.clearVisualResult()
+        onDismiss()
+    }
+    // Added: done. No data: said here. Failed: the screen's message says it, and the request stays for a retry.
+    LaunchedEffect(task.visualResult) { if (task.visualResult == AddVisualResult.ADDED) dismiss() }
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Text(stringResource(R.string.add_visual_title), style = MaterialTheme.typography.titleLarge)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel(stringResource(R.string.add_visual_kind))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VisualKind.entries.forEach { option ->
+                        FilterChip(
+                            selected = option == kind,
+                            onClick = { kind = option },
+                            label = { Text(stringResource(visualKindLabel(option))) },
+                            shape = CircleShape,
+                            colors = darkPillChip(),
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                state = request,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.add_visual_request)) },
+                placeholder = { Text(stringResource(R.string.add_visual_placeholder)) },
+                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 5),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
+            )
+            if (task.visualResult == AddVisualResult.NO_DATA) {
+                Text(
+                    stringResource(R.string.add_visual_no_data),
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Button(
+                onClick = { actions.addVisual(kind, request.text.toString()) },
+                enabled = request.text.isNotBlank() && !task.addingVisual,
+                colors = pillButtonColors(),
+            ) {
+                if (task.addingVisual) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                else Text(stringResource(R.string.add_visual_create))
+            }
+        }
+    }
+}
+
+private fun visualKindLabel(kind: VisualKind): Int = when (kind) {
+    VisualKind.TABLE -> R.string.visual_kind_table
+    VisualKind.BAR -> R.string.visual_kind_bar
+    VisualKind.PIE -> R.string.visual_kind_pie
+    VisualKind.FLOW -> R.string.visual_kind_flow
+    VisualKind.TIMELINE -> R.string.visual_kind_timeline
+    VisualKind.TREE -> R.string.visual_kind_tree
 }
 
 @Composable

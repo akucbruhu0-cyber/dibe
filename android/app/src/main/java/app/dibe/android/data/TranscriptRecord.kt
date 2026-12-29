@@ -61,7 +61,10 @@ data class TranscriptRecord(
     val attachments: List<StoredAttachment>? = null,
     /** Top-level fields this version does not know, written back so a newer DIBE's data survives a rewrite. */
     @Transient val unknown: Map<String, JsonElement> = emptyMap(),
-)
+) {
+    /** Its transcription was tried and did not get to the end: a language, but no model that did it. The lines heard live may be there. */
+    val transcriptionFailed get() = modelPath == null && language != null
+}
 
 /** A saved project as listed, without reading its record. */
 data class TranscriptEntry(

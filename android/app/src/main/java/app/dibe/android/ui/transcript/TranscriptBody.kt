@@ -4,6 +4,7 @@ package app.dibe.android.ui.transcript
 
 import app.dibe.android.ui.components.bottomFade
 import android.text.format.DateUtils
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -74,7 +75,7 @@ internal fun TranscriptBody(
     onTap: (Int) -> Unit,
     onEdit: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    /** Offered on an empty transcript that has audio (a recovered recording). */
+    /** Offered with [missingText] when no model has transcribed the audio to its end. */
     onTranscribe: (() -> Unit)? = null,
     /** 0..100 while that transcription runs. */
     transcribing: Int? = null,
@@ -112,23 +113,11 @@ internal fun TranscriptBody(
                 state = listState,
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 80.dp),
             ) {
-                item(key = "meta", contentType = "meta") { MetaLine(record, audioMs = playerState?.value?.durationMs?.takeIf { it > 0 }) }
-                if (segments.isEmpty()) {
-                    item(key = "empty") {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                stringResource(if (onTranscribe != null) R.string.transcript_untranscribed else R.string.transcript_empty),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.onSurfaceVariant,
-                            )
-                            when {
-                                transcribing != null -> LinearProgressIndicator(
-                                    progress = { transcribing / 100f },
-                                    Modifier.fillMaxWidth(),
-                                )
-                                onTranscribe != null -> Button(onTranscribe) { Text(stringResource(R.string.transcript_transcribe_now)) }
-                            }
-                        }
+                // One item, so a line's place in the list stays its index + 1.
+                item(key = "meta", contentType = "meta") {
+                    Column {
+                        MetaLine(record, audioMs = playerState?.value?.durationMs?.takeIf { it > 0 })
+                        missingText(record)?.let { MissingText(it, onTranscribe, transcribing) }
                     }
                 }
                 itemsIndexed(segments, key = { index, _ -> index }, contentType = { _, _ -> "segment" }) { index, segment ->
@@ -144,6 +133,17 @@ internal fun TranscriptBody(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MissingText(@StringRes text: Int, onTranscribe: (() -> Unit)?, transcribing: Int?) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(text), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when {
+            transcribing != null -> LinearProgressIndicator(progress = { transcribing / 100f }, Modifier.fillMaxWidth())
+            onTranscribe != null -> Button(onTranscribe) { Text(stringResource(R.string.transcript_transcribe_now)) }
         }
     }
 }

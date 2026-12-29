@@ -206,6 +206,6 @@ private fun ToggleRow(title: String, checked: Boolean, enabled: Boolean, onChang
 
 /** Pocket's active filter: the dark pill. */
 @Composable
-private fun darkPillChip(): SelectableChipColors = LocalDibeColors.current.let {
+internal fun darkPillChip(): SelectableChipColors = LocalDibeColors.current.let {
     FilterChipDefaults.filterChipColors(selectedContainerColor = it.pillDark, selectedLabelColor = it.onPillDark)
 }

@@ -1,5 +1,6 @@
 package app.dibe.android.service
 
+import android.net.Uri
 import app.dibe.android.data.Segment
 
 enum class AudioSource { MIC, SYSTEM, BOTH }
@@ -60,4 +61,6 @@ data class FileJobState(
     val errorDetail: String? = null,
     /** Set when the job fills an existing transcript (e.g. a recovered recording) instead of a new one. */
     val targetId: String? = null,
+    /** The file itself, so that "Run anyway" retries this one, wherever it was started from. */
+    val uri: Uri? = null,
 )

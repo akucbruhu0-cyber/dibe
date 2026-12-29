@@ -1,6 +1,5 @@
 package app.dibe.android.ui.transcript
 
-import app.dibe.android.ai.VisualPass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -49,24 +48,41 @@ class VisualTest {
     }
 
     @Test
-    fun merge_placesEachVisualAtTheEndOfItsSection() {
-        val summary = "פתיחה.\n\n### גישות מרכזיות\n\n- אחת\n\n### **תובנות**\n\n- שתיים"
-        val answer = "Sure!\n```dibe:chart\nafter: גישות מרכזיות\ntitle: ה\nא | 1\n```\n```dibe:flow\nafter: תובנות\nא -> ב\n```\n```dibe:timeline\nafter: אין כזו\nמחר | משהו\n```"
-        val merged = VisualPass.merge(summary, answer)
-        val chart = merged.indexOf("```dibe:chart")
-        assertTrue(chart > merged.indexOf("- אחת") && chart < merged.indexOf("### **תובנות**"))
-        assertTrue(merged.indexOf("```dibe:flow") > merged.indexOf("- שתיים"))
-        assertTrue(merged.trimEnd().endsWith("מחר | משהו\n```"))
-        assertTrue("after:" !in merged)
-        assertTrue("Sure!" !in merged)
+    fun tree_readsHebrewIds() {
+        val tree = parseVisual("tree", "התחלה::לבחור?\n- כן => אישור\n\nאישור::ממשיכים") as Visual.Tree
+        assertEquals(listOf("כן" to "אישור"), tree.nodes.getValue("התחלה").choices)
     }
 
     @Test
-    fun merge_readsBoldOnlyHeadings_andTreeReadsHebrewIds() {
-        val merged = VisualPass.merge("**סקירה:**\n\nטקסט.\n\n**החלטות**\n\n- אחת", "```dibe:flow\nafter: סקירה\nא -> ב\n```")
-        assertTrue(merged.indexOf("```dibe:flow") < merged.indexOf("**החלטות**"))
-        val tree = parseVisual("tree", "התחלה::לבחור?\n- כן => אישור\n\nאישור::ממשיכים") as Visual.Tree
-        assertEquals(listOf("כן" to "אישור"), tree.nodes.getValue("התחלה").choices)
+    fun flow_labelsParsed() {
+        val flow = parseVisual("flow", "Q? -> [yes] A\nQ? → [no] B\nA -> Done") as Visual.Flow
+        assertEquals(
+            listOf(FlowEdge("Q?", "A", "yes", false), FlowEdge("Q?", "B", "no", false), FlowEdge("A", "Done", "", false)),
+            flow.edges,
+        )
+    }
+
+    @Test
+    fun flow_splitPutsBothTargetsInTheNextLayer() {
+        val flow = parseVisual("flow", "Q? -> [yes] A\nQ? -> [no] B") as Visual.Flow
+        assertEquals(listOf(listOf("Q?"), listOf("A", "B")), flow.layers)
+    }
+
+    @Test
+    fun flow_backEdgeFlaggedAndLeavesLayers() {
+        val flow = parseVisual("flow", "A -> B\nB -> [again] A\nB -> C") as Visual.Flow
+        assertEquals(FlowEdge("B", "A", "again", true), flow.edges[1])
+        assertEquals(listOf(listOf("A"), listOf("B"), listOf("C")), flow.layers)
+        assertEquals(listOf("↩ again: A"), flow.backNotes("B"))
+        assertEquals("**F**\n1. A\n2. B\n  - ↩ again: A\n3. C", visualsAsMarkdown("```dibe:flow\ntitle: F\nA -> B\nB -> [again] A\nB -> C\n```"))
+    }
+
+    @Test
+    fun flow_oldUnlabeledTwoNodeFlowStillParses() {
+        val flow = parseVisual("flow", "Step one -> Step two -> Step three\nX -> Y") as Visual.Flow
+        assertEquals(listOf(listOf("Step one", "X"), listOf("Step two", "Y"), listOf("Step three")), flow.layers)
+        assertEquals(listOf(listOf("א"), listOf("ב")), (parseVisual("flow", "א -> ב") as Visual.Flow).layers)
+        assertEquals("1. Q?\n2. yes: A · no: B", visualsAsMarkdown("```dibe:flow\nQ? -> [yes] A\nQ? -> [no] B\n```"))
     }
 
     @Test

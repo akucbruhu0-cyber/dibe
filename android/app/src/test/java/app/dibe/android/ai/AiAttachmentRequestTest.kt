@@ -49,7 +49,7 @@ class AiAttachmentRequestTest {
 
     private suspend fun contentOf(platform: AiPlatform, files: List<Attachment>): JsonElement {
         client.ask(record, "q", settings(platform), "English", files = files)
-        return requests.last()["messages"]!!.jsonArray[0].jsonObject["content"]!!
+        return requests.last()["messages"]!!.jsonArray.last().jsonObject["content"]!!
     }
 
     private fun json(value: String) = Json.parseToJsonElement(value)
@@ -69,7 +69,7 @@ class AiAttachmentRequestTest {
     @Test
     fun openAiSendsAPdfAsAFilePart() = runTest {
         val content = contentOf(AiPlatform.OPENAI, listOf(image, pdf)).jsonArray
-        assertTrue(content[0].text.startsWith("Answer the question"))
+        assertTrue(content[0].text.startsWith("Transcript:"))
         assertEquals(json("""{"type":"image_url","image_url":{"url":"data:image/png;base64,IMG"}}"""), content[1])
         assertEquals(json("""{"type":"file","file":{"filename":"b.pdf","file_data":"data:application/pdf;base64,PDF"}}"""), content[2])
     }
@@ -97,7 +97,7 @@ class AiAttachmentRequestTest {
         assertTrue("images" !in requests.last())
     }
 
-    private fun prompts() = requests.map { it["messages"]!!.jsonArray[0].jsonObject["content"]!! }
+    private fun prompts() = requests.map { it["messages"]!!.jsonArray.last().jsonObject["content"]!! }
 
     @Test
     fun filesGoWithTheFinalSummaryRequestOnly_neverWithPartsTitlesOrVisuals() = runTest {
@@ -111,7 +111,7 @@ class AiAttachmentRequestTest {
 
         requests.clear()
         client.title(long, settings)
-        client.visualize(long, "summary", settings, "English")
+        client.addVisual(long, "summary", VisualKind.PIE, "the split", settings, "English")
         assertTrue(prompts().none { it is JsonArray || it.jsonPrimitive.content.contains("Attached file") })
     }
 
@@ -156,7 +156,7 @@ class AiAttachmentRequestTest {
         val record = record.copy(segments = List(100) { Segment(0, 1, "x".repeat(40)) }, summary = "the summary")
         val settings = settings(AiPlatform.OPENAI, context = 4096)
         client.ask(record, "q", settings, "English")
-        assertTrue(prompts().last().jsonPrimitive.content.contains("\nTranscript:\n"))
+        assertTrue(prompts().last().jsonPrimitive.content.startsWith("Transcript:\n"))
         client.ask(record, "q", settings, "English", files = listOf(text.copy(data = "g".repeat(3_000))))
         assertTrue(prompts().last().jsonPrimitive.content.contains("Transcript (summary):\n\"\"\"\nthe summary"))
     }

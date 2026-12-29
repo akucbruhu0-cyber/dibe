@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- History screen: the 24-hour trash. Same text as the desktop's trash* keys. -->
+<resources>
+    <string name="trash_title">Trash</string>
+    <string name="trash_hint">Deleted recordings stay here for 24 hours</string>
+    <string name="trash_restore">Restore</string>
+    <string name="trash_delete_now">Delete now</string>
+    <string name="trash_hours_left">%1$d h left</string>
+    <string name="trash_empty">Trash is empty</string>
+    <string name="trash_restore_failed">Could not restore %1$s</string>
+    <string name="trash_delete_now_body">%1$s will be deleted permanently. This cannot be undone.</string>
+    <string name="trash_delete_body">%1$s moves to the trash and stays there for 24 hours.</string>
+</resources>
