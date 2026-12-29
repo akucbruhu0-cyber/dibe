@@ -37,7 +37,7 @@
 	},
 	"plugins": {
 		"updater": {
-			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ5MTdFNDA1QUY0QkE4QUEKUldTcXFFdXZCZVFYU2Q3dkJDdWRyT1ZkblZzenJTMm94aGdzbGlqQ3R3U1lVeVZtWERFNzNHZEEK",
+			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4QUM4M0IxRjNEMEVDMzEKUldReDdORHpzWU9zZU5TNlU3b0h4Y3VKOHh1aEVlYS9MOXd1MjQ2WGIwMlpISXhYRDhsRFJhREEK",
 			"endpoints": ["https://github.com/akucbruhu0-cyber/dibe/releases/latest/download/latest.json"]
 		},
 		"deep-link": {

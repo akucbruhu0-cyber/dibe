@@ -10,15 +10,15 @@
 המפתח שמוגדר היום הגיע מ-Vibe, ואין לנו את החלק הפרטי שלו.
 
 ```bash
-cd desktop && pnpm tauri signer generate -w ~/.tauri/dibe-updater.key
+cd desktop && pnpm tauri signer generate -w ~/.tauri/dibe-updater-2.key
 ```
 
-- **לגבות את `~/.tauri/dibe-updater.key` ואת הסיסמה** במקום נפרד מהמחשב. אם הם יאבדו, לא יהיה אפשר לשלוח עוד עדכונים לאף התקנה קיימת.
-- הקובץ `dibe-updater.key.pub` הוא ציבורי. את התוכן שלו מכניסים ל-`desktop/src-tauri/tauri.conf.json`:
+- **לגבות את `~/.tauri/dibe-updater-2.key` ואת הסיסמה** במקום נפרד מהמחשב. אם הם יאבדו, לא יהיה אפשר לשלוח עוד עדכונים לאף התקנה קיימת.
+- הקובץ `dibe-updater-2.key.pub` הוא ציבורי. את התוכן שלו מכניסים ל-`desktop/src-tauri/tauri.conf.json`:
 
 ```json
 "updater": {
-    "pubkey": "<התוכן של dibe-updater.key.pub>",
+    "pubkey": "<התוכן של dibe-updater-2.key.pub>",
     "endpoints": ["https://github.com/akucbruhu0-cyber/dibe/releases/latest/download/latest.json"]
 }
 ```
@@ -41,7 +41,7 @@ cd desktop && pnpm tauri signer generate -w ~/.tauri/dibe-updater.key
 כל פקודה מבקשת את הערך בלי להציג אותו, חוץ מהשתיים הראשונות שקוראות מקובץ:
 
 ```bash
-gh secret set TAURI_SIGNING_PRIVATE_KEY -R akucbruhu0-cyber/dibe < ~/.tauri/dibe-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY -R akucbruhu0-cyber/dibe < ~/.tauri/dibe-updater-2.key
 ```
 
 ```bash
