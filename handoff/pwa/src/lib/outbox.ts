@@ -47,20 +47,22 @@ const STORE = 'recordings'
 
 /**
  * Caps. Audio is large and the browser's quota is not ours to fill. When the
- * outbox is full we refuse the *new* recording rather than evicting an old one:
- * the new audio is still in memory and the user can act on the message, whereas
- * silently deleting an older unsent recording destroys the only copy of
- * something they already believed was safe.
+ * outbox is full we do not store the *new* recording, rather than evicting an old
+ * one: the new audio is still in memory and the user is told, whereas silently
+ * deleting an older unsent recording destroys the only copy of something they
+ * already believed was safe.
  */
 export const MAX_ENTRIES = 10
 export const MAX_TOTAL_BYTES = 300 * 1024 * 1024
 
-export class OutboxFullError extends Error {
-	constructor(message: string) {
-		super(message)
-		this.name = 'OutboxFullError'
-	}
-}
+/**
+ * Recordings the phone refused to store. They are only as safe as this tab, but they are queued,
+ * sent and deleted like the others: the desktop is the place that has to get them.
+ */
+const unsaved = new Map<string, OutboxEntry>()
+
+/** Whether closing or reloading this page would lose a recording. */
+export const holdsUnsaved = () => unsaved.size > 0
 
 let dbPromise: Promise<IDBPDatabase<HandoffDB>> | null = null
 
@@ -103,17 +105,22 @@ export async function isStoragePersisted(): Promise<boolean> {
 
 /** Oldest first — the order they are retried in. */
 export async function listOutbox(): Promise<OutboxSummary[]> {
-	const db = await getDB()
-	const all = await db.getAllFromIndex(STORE, 'createdAt')
-	return all.map(({ audio: _audio, ...rest }) => rest)
+	const held = [...unsaved.values()]
+	const stored = await getDB()
+		.then((db) => db.getAllFromIndex(STORE, 'createdAt'))
+		.catch((err) => {
+			if (held.length === 0) throw err
+			return []
+		})
+	return [...stored, ...held].map(({ audio: _audio, ...rest }) => rest)
 }
 
 export async function getEntry(id: string): Promise<OutboxEntry | undefined> {
-	const db = await getDB()
-	return db.get(STORE, id)
+	return unsaved.get(id) ?? (await getDB()).get(STORE, id)
 }
 
 export async function deleteEntry(id: string): Promise<void> {
+	if (unsaved.delete(id)) return
 	const db = await getDB()
 	await db.delete(STORE, id)
 }
@@ -123,33 +130,25 @@ export async function outboxCount(): Promise<number> {
 	return db.count(STORE)
 }
 
+/** The largest recording `addRecording` would still accept next to these. */
+export function outboxRoom(entries: OutboxSummary[]): number {
+	if (entries.length >= MAX_ENTRIES) return 0
+	return MAX_TOTAL_BYTES - entries.reduce((sum, entry) => sum + entry.size, 0)
+}
+
 /**
- * Persist a freshly captured recording. Throws `OutboxFullError` when a cap
- * would be exceeded and on `QuotaExceededError` — never resolves silently
- * without having written, because the caller's blob is the only other copy.
+ * Queue a freshly captured recording, in durable storage when the phone allows it and otherwise in
+ * memory. `unsaved` says why it could not be stored: it is lost if the page closes before it is sent.
  */
 export async function addRecording(input: {
 	blob: Blob
 	filename: string
 	mime: string
 	lang: string | null
-}): Promise<OutboxSummary> {
+}): Promise<OutboxSummary & { unsaved?: string }> {
 	// Persistence is requested before the first write, not after, so the very
 	// first queued recording is already covered.
 	await requestPersistentStorage()
-
-	const db = await getDB()
-	const existing = await db.getAll(STORE)
-	const totalBytes = existing.reduce((sum, entry) => sum + entry.size, 0)
-
-	if (existing.length >= MAX_ENTRIES) {
-		throw new OutboxFullError(
-			`The outbox already holds ${existing.length} unsent recordings. Send or delete one before recording again.`
-		)
-	}
-	if (totalBytes + input.blob.size > MAX_TOTAL_BYTES) {
-		throw new OutboxFullError('The unsent recordings would exceed the storage limit. Send or delete one before recording again.')
-	}
 
 	const entry: OutboxEntry = {
 		id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
@@ -161,29 +160,37 @@ export async function addRecording(input: {
 		audio: await input.blob.arrayBuffer(),
 		attempts: 0,
 	}
+	const { audio: _audio, ...summary } = entry
 
 	try {
+		const db = await getDB()
+		if (entry.size > outboxRoom(await db.getAll(STORE))) throw new Error('Too many unsent recordings are waiting.')
 		await db.put(STORE, entry)
+		return summary
 	} catch (err) {
-		const name = err instanceof Error ? err.name : ''
-		if (name === 'QuotaExceededError') {
-			throw new OutboxFullError('There is no room left on this device to save the recording. Free up space or send a queued one first.')
-		}
-		throw err
+		unsaved.set(entry.id, entry)
+		const full = err instanceof Error && err.name === 'QuotaExceededError'
+		return { ...summary, unsaved: full ? 'There is no room left on this phone.' : err instanceof Error ? err.message : String(err) }
 	}
-
-	const { audio: _audio, ...summary } = entry
-	return summary
 }
 
 /** Record an attempt against an entry, for display in the queue. */
 export async function markAttempt(id: string, error?: string): Promise<void> {
+	const held = unsaved.get(id)
+	if (held) {
+		unsaved.set(id, { ...held, attempts: held.attempts + 1, lastError: error ?? held.lastError })
+		return
+	}
 	const db = await getDB()
-	const entry = await db.get(STORE, id)
-	if (!entry) return
-	entry.attempts += 1
-	if (error) entry.lastError = error
-	await db.put(STORE, entry)
+	// One transaction, so a recording deleted in between is not written back.
+	const tx = db.transaction(STORE, 'readwrite')
+	const entry = await tx.store.get(id)
+	if (entry) {
+		entry.attempts += 1
+		if (error) entry.lastError = error
+		await tx.store.put(entry)
+	}
+	await tx.done
 }
 
 /** Reconstruct the Blob for sending. */

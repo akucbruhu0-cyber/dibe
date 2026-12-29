@@ -37,6 +37,13 @@ export function pickMimeType(): string | null {
 	return null
 }
 
+/**
+ * Recording stops this far below the size limit. The browser hands over one
+ * more chunk after `stop()`, and that has to fit too or the whole recording is
+ * refused. About a minute of audio, where a chunk is normally one second.
+ */
+export const STOP_RESERVE_BYTES = 1024 * 1024
+
 export function extForMime(mime: string): string {
 	const base = String(mime || '')
 		.split(';')[0]
