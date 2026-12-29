@@ -444,22 +444,25 @@ mod tests {
         assert_eq!((status, code(&json)), (StatusCode::CONFLICT, "live_busy"));
     }
 
+    /// A client saving battery sends as rarely as a push allows: one full push at a time.
     #[tokio::test(start_paused = true)]
     async fn idle_session_released_after_ttl() {
+        let longest_interval = Duration::from_secs((MAX_PUSH_BYTES / 4 / vad_rs::SAMPLE_RATE) as u64);
         let state = state();
         start_fake_session(&state).await;
         tokio::spawn(reap_idle(Arc::clone(&state.live)));
+        tokio::task::yield_now().await; // its clock starts before the time moves
         assert_eq!(transcription_status(&state).await, StatusCode::TOO_MANY_REQUESTS);
 
-        tokio::time::advance(Duration::from_secs(25)).await;
+        tokio::time::advance(longest_interval + Duration::from_secs(15)).await;
         tokio::task::yield_now().await;
         assert_eq!(
             transcription_status(&state).await,
             StatusCode::TOO_MANY_REQUESTS,
-            "released before the TTL"
+            "released before a late push"
         );
 
-        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::time::advance(IDLE_TTL).await;
         tokio::task::yield_now().await;
         assert!(state.live.lock().await.is_none());
         assert_ne!(transcription_status(&state).await, StatusCode::TOO_MANY_REQUESTS);

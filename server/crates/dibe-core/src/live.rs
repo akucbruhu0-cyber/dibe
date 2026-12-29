@@ -24,8 +24,10 @@ pub const PARTIAL_INTERVAL_MS: u64 = 1_000;
 pub const PARTIAL_BUDGET_MS: u64 = 1_500;
 /// Whisper's prompt: this much of the committed text, for continuity across utterances.
 pub const PROMPT_TAIL_CHARS: usize = 200;
-/// A session no push has reached for this long is dropped, and the model with it.
-pub const IDLE_TTL: Duration = Duration::from_secs(30);
+/// A session no push has reached for this long is dropped, and the model with it. Twice the longest
+/// interval between pushes: the desktop's battery saver sends every 30 s, the most a push carries, so
+/// a push that comes late still finds its session.
+pub const IDLE_TTL: Duration = Duration::from_secs(60);
 /// Audio kept ahead of speech, and all that is kept of silence.
 const LEAD_IN_MS: u64 = 1_000;
 const SAMPLES_PER_MS: usize = vad_rs::SAMPLE_RATE / 1000;

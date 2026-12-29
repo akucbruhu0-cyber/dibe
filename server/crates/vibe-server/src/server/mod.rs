@@ -318,3 +318,69 @@ pub(super) fn error(status: axum::http::StatusCode, code: &'static str, message:
 }
 
 use axum::response::IntoResponse;
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    async fn status(state: &AppState, method: &str, path: &str, content_type: &str, body: Vec<u8>) -> StatusCode {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .unwrap();
+        router(state.clone()).oneshot(request).await.unwrap().status()
+    }
+
+    /// Loading a model and decoding a recording take seconds to minutes. The one blocking thread is
+    /// kept busy here, so a request that answers anyway did its work on the async thread.
+    #[test]
+    fn loading_and_transcribing_leave_the_async_threads_free() {
+        let load = serde_json::json!({ "path": "/no/such/model.bin" }).to_string().into_bytes();
+        let mut form = b"--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\n".to_vec();
+        form.extend(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/short.wav")).unwrap());
+        form.extend(b"\r\n--x--\r\n");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for (path, content_type, body, answer) in [
+                ("/v1/models/load", "application/json", load, StatusCode::INTERNAL_SERVER_ERROR),
+                (
+                    "/v1/audio/transcriptions",
+                    "multipart/form-data; boundary=x",
+                    form,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                ),
+            ] {
+                let inner = Arc::new(Mutex::new(ServerState::new()));
+                let state = AppState {
+                    unload_timeout: unload_timeout::UnloadTimeoutRuntime::start("0".parse().unwrap(), Arc::clone(&inner)),
+                    inner,
+                    config: AppConfig::default(),
+                    token: None,
+                    live: Default::default(),
+                };
+                let (release, held) = std::sync::mpsc::channel::<()>();
+                tokio::task::spawn_blocking(move || held.recv());
+                let mut request = pin!(status(&state, "POST", path, content_type, body));
+                tokio::select! {
+                    biased;
+                    _ = &mut request => panic!("{path} ran on the async thread"),
+                    health = status(&state, "GET", "/health", "", Vec::new()) => assert_eq!(health, StatusCode::OK),
+                }
+                drop(release);
+                assert_eq!(request.await, answer, "{path}");
+            }
+        });
+    }
+}
