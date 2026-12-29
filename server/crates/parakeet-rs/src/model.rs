@@ -125,27 +125,33 @@ impl Model {
         let started = Instant::now();
         let mel_started = Instant::now();
         let features = crate::MelFrontend::new(crate::MelConfig::default())?.compute(samples)?;
-        eprintln!(
-            "[parakeet][chunk] mel_ms={} samples={} frames={}",
-            mel_started.elapsed().as_millis(),
-            samples.len(),
-            features.num_frames
-        );
+        if crate::debug_logging() {
+            eprintln!(
+                "[parakeet][chunk] mel_ms={} samples={} frames={}",
+                mel_started.elapsed().as_millis(),
+                samples.len(),
+                features.num_frames
+            );
+        }
         let encoder_started = Instant::now();
         let (encoded, shape) = self.encode(&features)?;
-        eprintln!(
-            "[parakeet][chunk] encoder_ms={} frames={}",
-            encoder_started.elapsed().as_millis(),
-            shape[1]
-        );
+        if crate::debug_logging() {
+            eprintln!(
+                "[parakeet][chunk] encoder_ms={} frames={}",
+                encoder_started.elapsed().as_millis(),
+                shape[1]
+            );
+        }
         let decoder_started = Instant::now();
         let tokens = self.decode(&encoded, shape[1] as usize)?;
-        eprintln!(
-            "[parakeet][chunk] decoder_ms={} tokens={} total_ms={}",
-            decoder_started.elapsed().as_millis(),
-            tokens.len(),
-            started.elapsed().as_millis()
-        );
+        if crate::debug_logging() {
+            eprintln!(
+                "[parakeet][chunk] decoder_ms={} tokens={} total_ms={}",
+                decoder_started.elapsed().as_millis(),
+                tokens.len(),
+                started.elapsed().as_millis()
+            );
+        }
         let ids = tokens.iter().map(|token| token.id).collect::<Vec<_>>();
         Ok(Transcription {
             text: self.tokenizer.decode_clean(&ids),
@@ -169,12 +175,14 @@ impl Model {
         let all_started = Instant::now();
         let vad_started = Instant::now();
         let ranges = vad.segments(samples).map_err(|error| Error::Vad(error.to_string()))?;
-        eprintln!(
-            "[parakeet][vad] elapsed_ms={} audio_s={:.3} chunks={}",
-            vad_started.elapsed().as_millis(),
-            samples.len() as f64 / 16000.0,
-            ranges.len()
-        );
+        if crate::debug_logging() {
+            eprintln!(
+                "[parakeet][vad] elapsed_ms={} audio_s={:.3} chunks={}",
+                vad_started.elapsed().as_millis(),
+                samples.len() as f64 / 16000.0,
+                ranges.len()
+            );
+        }
         let total_samples = ranges
             .iter()
             .map(|range| range.end_sample.saturating_sub(range.start_sample))
@@ -190,13 +198,15 @@ impl Model {
             if should_abort() {
                 return Err(Error::Aborted);
             }
-            eprintln!(
-                "[parakeet][vad] chunk={} start={} end={} duration_s={:.3}",
-                chunk_index,
-                range.start_sample,
-                range.end_sample,
-                (range.end_sample - range.start_sample) as f64 / 16000.0
-            );
+            if crate::debug_logging() {
+                eprintln!(
+                    "[parakeet][vad] chunk={} start={} end={} duration_s={:.3}",
+                    chunk_index,
+                    range.start_sample,
+                    range.end_sample,
+                    (range.end_sample - range.start_sample) as f64 / 16000.0
+                );
+            }
             let mut transcription = self.transcribe_chunk(&samples[range.start_sample..range.end_sample], language)?;
             let frame_offset = range.start_sample / 1280;
             for token in &mut transcription.tokens {
@@ -215,12 +225,14 @@ impl Model {
             processed_samples += range.end_sample.saturating_sub(range.start_sample);
             on_progress(((processed_samples * 100) / total_samples).min(100) as i32);
         }
-        eprintln!(
-            "[parakeet][long-form] total_ms={} segments={} rtf={:.4}",
-            all_started.elapsed().as_millis(),
-            result.segments.len(),
-            all_started.elapsed().as_secs_f64() / (samples.len() as f64 / 16000.0).max(0.001)
-        );
+        if crate::debug_logging() {
+            eprintln!(
+                "[parakeet][long-form] total_ms={} segments={} rtf={:.4}",
+                all_started.elapsed().as_millis(),
+                result.segments.len(),
+                all_started.elapsed().as_secs_f64() / (samples.len() as f64 / 16000.0).max(0.001)
+            );
+        }
         Ok(result)
     }
 

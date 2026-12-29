@@ -11,7 +11,20 @@
     <string name="settings_ai_model_local">מקומי</string>
     <string name="settings_ai_model_low_cost">הכי זול</string>
     <string name="settings_ai_key_video">איך משיגים מפתח חינמי?</string>
-    <string name="visual_drawing">מכין תרשימים…</string>
     <string name="visual_back">חזרה</string>
     <string name="visual_start_over">מההתחלה</string>
+    <string name="add_visual">הוסף תרשים</string>
+    <string name="add_visual_title">הוספת תרשים לסיכום</string>
+    <string name="add_visual_kind">סוג</string>
+    <string name="visual_kind_table">טבלה</string>
+    <string name="visual_kind_bar">עמודות</string>
+    <string name="visual_kind_pie">עוגה</string>
+    <string name="visual_kind_flow">זרימה</string>
+    <string name="visual_kind_timeline">ציר זמן</string>
+    <string name="visual_kind_tree">עץ החלטות</string>
+    <string name="add_visual_request">מה התרשים יראה?</string>
+    <string name="add_visual_placeholder">למשל: התקציב של כל מחלקה</string>
+    <string name="add_visual_create">הוסף</string>
+    <string name="add_visual_no_data">אין בהקלטה נתונים מתאימים לתרשים כזה</string>
+    <string name="add_visual_failed">לא ניתן להוסיף את התרשים</string>
 </resources>

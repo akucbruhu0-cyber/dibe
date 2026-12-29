@@ -16,8 +16,11 @@ sealed interface Visual {
         data class Row(val label: String, val value: Double, val color: Long?)
     }
 
-    /** `A -> B` lines, laid out top to bottom: each node sits one layer below its deepest parent. */
-    data class Flow(override val title: String, val layers: List<List<String>>) : Visual
+    /**
+     * `A -> [label] B` lines (or a chain `A -> B -> C`), laid out top to bottom: each node sits one layer
+     * below its deepest parent. An edge [FlowEdge.back] to an earlier step leaves the layers alone.
+     */
+    data class Flow(override val title: String, val layers: List<List<String>>, val edges: List<FlowEdge> = emptyList()) : Visual
 
     data class Timeline(override val title: String, val events: List<Event>) : Visual {
         data class Event(val time: String, val title: String, val detail: String)
@@ -27,10 +30,10 @@ sealed interface Visual {
     data class Tree(override val title: String, val start: String, val nodes: Map<String, Node>) : Visual {
         data class Node(val title: String, val body: String, val choices: List<Pair<String, String>>)
     }
-
-    /** Pipe rows; the first is the header. Each later row is one item compared across the columns. */
-    data class Compare(override val title: String, val header: List<String>, val rows: List<List<String>>) : Visual
 }
+
+/** [from] and [to] are display names; [label] is empty for an unlabeled arrow. */
+data class FlowEdge(val from: String, val to: String, val label: String, val back: Boolean)
 
 /** `dibe:chart`, `dibe-chart` → `chart`. */
 private val fenceInfo = Regex("""^\s*`{3,}\s*dibe[:-]([a-z]+)\s*$""", RegexOption.IGNORE_CASE)
@@ -55,7 +58,6 @@ fun parseVisual(kind: String, body: String): Visual? {
         "flow", "flowchart" -> flow(title, rows)
         "timeline" -> timeline(title, rows)
         "tree", "decision-tree" -> tree(title, rows)
-        "compare", "table" -> compare(title, rows)
         else -> null
     }
 }
@@ -77,23 +79,56 @@ private fun chart(title: String, type: String, lines: List<String>): Visual? {
 /** A node's identity without a trailing "(...)": models shorten "Fear (panic)" to "Fear" on its next line. */
 private fun nodeKey(name: String) = name.substringBefore(" (").trim().lowercase()
 
+private val edgeLabel = Regex("""^\[([^\]]*)]\s*(.*)$""")
+
 private fun flow(title: String, lines: List<String>): Visual? {
     val names = linkedMapOf<String, String>() // key -> longest spelling seen
-    val edges = mutableListOf<Pair<String, String>>()
+    val raw = mutableListOf<Triple<String, String, String>>() // from key, to key, label
     for (line in lines) {
-        val parts = line.split("->", "→").map { it.trim().trimStart('-', '•', ' ') }.filter { it.isNotEmpty() }
-        parts.forEach { name -> names.merge(nodeKey(name), name) { a, b -> if (b.length > a.length) b else a } }
-        parts.zipWithNext().forEach { (a, b) -> if (nodeKey(a) != nodeKey(b)) edges += nodeKey(a) to nodeKey(b) }
+        var previous: String? = null
+        line.split("->", "→").forEachIndexed { i, piece ->
+            val part = piece.trim().trimStart('-', '•', ' ')
+            val labeled = if (i > 0) edgeLabel.matchEntire(part) else null
+            val name = labeled?.groupValues?.get(2)?.trim() ?: part
+            if (name.isEmpty()) return@forEachIndexed
+            names.merge(nodeKey(name), name) { a, b -> if (b.length > a.length) b else a }
+            previous?.let { from -> if (from != nodeKey(name)) raw += Triple(from, nodeKey(name), labeled?.groupValues?.get(1)?.trim().orEmpty()) }
+            previous = nodeKey(name)
+        }
     }
     if (names.size < 2) return null
-    // Longest-path layering; a cycle stops growing after names.size rounds.
+    val edges = raw.distinct()
+    // An edge is back when it closes a cycle in a depth-first walk, nodes and edges in order of appearance.
+    val outgoing = edges.withIndex().groupBy { it.value.first }
+    val onPath = mutableMapOf<String, Boolean>()
+    val back = mutableSetOf<Int>()
+    fun visit(node: String) {
+        onPath[node] = true
+        outgoing[node].orEmpty().forEach { (index, edge) ->
+            when (onPath[edge.second]) {
+                true -> back += index
+                false -> {}
+                null -> visit(edge.second)
+            }
+        }
+        onPath[node] = false
+    }
+    names.keys.forEach { if (it !in onPath) visit(it) }
+    // Longest-path layering over forward edges, which form no cycle.
     val layer = names.keys.associateWith { 0 }.toMutableMap()
     repeat(names.size) {
-        edges.forEach { (a, b) -> if (layer.getValue(b) < layer.getValue(a) + 1) layer[b] = minOf(layer.getValue(a) + 1, names.size) }
+        edges.forEachIndexed { index, (a, b) -> if (index !in back && layer.getValue(b) < layer.getValue(a) + 1) layer[b] = layer.getValue(a) + 1 }
     }
     val layers = names.keys.groupBy { layer.getValue(it) }.toSortedMap().values.map { keys -> keys.map { names.getValue(it) } }
-    return Visual.Flow(title, layers)
+    return Visual.Flow(title, layers, edges.mapIndexed { index, (a, b, label) -> FlowEdge(names.getValue(a), names.getValue(b), label, index in back) })
 }
+
+/** The labels of the branches leading into [name]: a caption over its box. */
+fun Visual.Flow.branchLabels(name: String): List<String> = edges.filter { !it.back && it.to == name && it.label.isNotEmpty() }.map { it.label }.distinct()
+
+/** `↩ label: target` for each edge from [name] back to an earlier step. */
+fun Visual.Flow.backNotes(name: String): List<String> =
+    edges.filter { it.back && it.from == name }.map { "↩ " + (if (it.label.isEmpty()) "" else "${it.label}: ") + it.to }
 
 private fun timeline(title: String, lines: List<String>): Visual? {
     val events = lines.mapNotNull { line ->
@@ -135,53 +170,12 @@ private fun tree(title: String, lines: List<String>): Visual? {
     return Visual.Tree(title, if ("start" in nodes) "start" else nodes.keys.first(), nodes)
 }
 
-private val separatorRow = Regex("""^[\s|:-]+$""")
-
-private fun compare(title: String, lines: List<String>): Visual? {
-    val rows = lines.filterNot { separatorRow.matches(it) }.map(::cells).filter { it[0].isNotEmpty() }
-    if (rows.size < 2 || rows[0].size < 2) return null
-    val header = rows[0]
-    return Visual.Compare(title, header, rows.drop(1).take(MAX_TABLE_ROWS).map { row -> List(header.size) { row.getOrElse(it) { "" } } })
-}
-
 private const val MAX_ROWS = 8
-/** A comparison is also every Markdown table (see [tablesAsVisuals]), which runs longer than a chart. */
-private const val MAX_TABLE_ROWS = 30
-
-private val tableSeparator = Regex("""^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$""")
-
-/**
- * Every Markdown table as a comparison visual. No renderer here draws tables (the screen, PDF, Word
- * and HTML all showed the pipes), and a table is exactly a comparison: a header row, then one row per item.
- */
-fun tablesAsVisuals(markdown: String): String {
-    val lines = markdown.split("\n")
-    val out = mutableListOf<String>()
-    var fenced = false
-    var i = 0
-    while (i < lines.size) {
-        val line = lines[i]
-        if (line.trimStart().startsWith("```")) fenced = !fenced
-        val separator = lines.getOrElse(i + 1) { "" }
-        if (!fenced && '|' in line && '|' in separator && tableSeparator.matches(separator)) {
-            var end = i + 2
-            while (end < lines.size && '|' in lines[end] && lines[end].isNotBlank()) end++
-            out += "```dibe:compare"
-            (listOf(line) + lines.subList(i + 2, end)).forEach { out += it.replace("**", "").replace("__", "") }
-            out += "```"
-            i = end
-        } else {
-            out += line
-            i++
-        }
-    }
-    return out.joinToString("\n")
-}
 
 private val fencedVisual = Regex("""(?m)^[ \t]*`{3,}[ \t]*dibe[:-]([a-zA-Z]+)[ \t]*\n([\s\S]*?)\n[ \t]*`{3,}[ \t]*$""")
 
 /** [markdown] with every visual written out as plain Markdown, for files that can't draw it. */
-fun visualsAsMarkdown(markdown: String): String = tablesAsVisuals(markdown).replace(fencedVisual) { match ->
+fun visualsAsMarkdown(markdown: String): String = legacyTables(markdown).replace(fencedVisual) { match ->
     parseVisual(match.groupValues[1].lowercase(), match.groupValues[2])?.asMarkdown().orEmpty()
 }
 
@@ -193,15 +187,14 @@ private fun Visual.asMarkdown(): String {
             val total = rows.sumOf { it.value }
             rows.forEach { lines += "- ${it.label}: ${plainNumber(it.value)}" + if (pie) " (${(it.value / total * 100).roundToInt()}%)" else "" }
         }
-        is Visual.Flow -> layers.forEachIndexed { i, names -> lines += "${i + 1}. ${names.joinToString(" · ")}" }
+        is Visual.Flow -> layers.forEachIndexed { i, names ->
+            lines += "${i + 1}. " + names.joinToString(" · ") { name -> branchLabels(name).let { if (it.isEmpty()) name else "${it.joinToString(" / ")}: $name" } }
+            names.forEach { name -> backNotes(name).forEach { lines += "  - $it" } }
+        }
         is Visual.Timeline -> events.forEach { lines += "- **${it.time}** ${it.title}" + if (it.detail.isNotBlank()) ": ${it.detail}" else "" }
         is Visual.Tree -> nodes.values.forEach { node ->
             lines += "- **${node.title}**" + if (node.body.isNotBlank()) " ${node.body}" else ""
             node.choices.forEach { (label, target) -> lines += "  - $label → ${nodes[target]?.title ?: target}" }
-        }
-        is Visual.Compare -> rows.forEach { row ->
-            lines += "- **${row[0]}**"
-            row.drop(1).forEachIndexed { c, cell -> if (cell.isNotBlank()) lines += "  - ${header[c + 1]}: $cell" }
         }
     }
     return lines.joinToString("\n")
@@ -216,13 +209,8 @@ fun Visual.rtl(): Boolean? {
         is Visual.Flow -> layers.flatten().joinToString()
         is Visual.Timeline -> events.joinToString { it.title }
         is Visual.Tree -> nodes.values.joinToString { it.title }
-        is Visual.Compare -> header.joinToString()
     }
-    for (c in text) when (Character.getDirectionality(c)) {
-        Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> return true
-        Character.DIRECTIONALITY_LEFT_TO_RIGHT -> return false
-    }
-    return null
+    return strongRtl(text)
 }
 
 /** Private-use marks around an index: no Markdown meaning, never in real text. */
@@ -234,7 +222,7 @@ private const val MARK = '\uE000'
  */
 fun extractVisuals(markdown: String): Pair<String, List<Visual>> {
     val visuals = mutableListOf<Visual>()
-    val marked = tablesAsVisuals(markdown).replace(fencedVisual) { match ->
+    val marked = legacyTables(markdown).replace(fencedVisual) { match ->
         val visual = parseVisual(match.groupValues[1].lowercase(), match.groupValues[2]) ?: return@replace ""
         visuals += visual
         "\n\n$MARK${visuals.lastIndex}$MARK\n\n"

@@ -252,7 +252,7 @@ impl Model {
                     .unwrap_or(0);
                 let duration = self.info().tdt_durations[duration_index].max(0) as usize;
                 let is_blank = token as u32 == self.tokenizer().blank_id();
-                if iterations <= 3 {
+                if iterations <= 3 && crate::debug_logging() {
                     let token_logit = logits[token];
                     let blank_logit = logits[self.tokenizer().blank_id() as usize];
                     eprintln!("[parakeet][decoder] iter={iterations} frame={frame} token={token} token_logit={token_logit:.6} blank={} blank_logit={blank_logit:.6} duration={duration}", self.tokenizer().blank_id());

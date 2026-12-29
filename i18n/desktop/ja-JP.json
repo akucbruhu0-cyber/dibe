@@ -468,8 +468,6 @@
 	"savedProjects": "保存されたプロジェクト",
 	"deleteAllProjects": "すべてのプロジェクトを削除",
 	"deleteAllProjectsInfo": "プロジェクトフォルダから{count}件の保存済みプロジェクトを削除します。",
-	"deleteAllProjectsBody": "保存済みの{count}件のプロジェクトをすべて削除しますか？文字起こしと音声のコピーが削除されます。この操作は元に戻せません。",
-	"deleteAllProjectsDone": "{count}件のプロジェクトを削除しました",
 	"deleteAllProjectsFailed": "{count}件のプロジェクトを削除できませんでした",
 	"noProjectsYet": "まだ何も保存されていません",
 	"resizeSidebar": "サイドバーの幅を変更",

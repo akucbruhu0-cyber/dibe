@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { m } from '~/paraglide/messages.js'
 import type { RecordErrorPayload, RecordFinishPayload } from '~/lib/recording-origin'
-import { onNormalSession } from '~/lib/recording-session'
+import { logToFile, onNormalSession } from '~/lib/recording-session'
 import type { Segment } from '~/lib/transcript'
 
 /** What the server says about the audio, in seconds of the recording (`LiveEvent` in src-tauri/src/server/live.rs). */
@@ -197,6 +197,7 @@ export function useLiveTranscript(): LiveView {
 
 		const bind = (id: string) => {
 			if (finished.has(id) || bound === id) return
+			logToFile('info', `live transcript bound to recording ${id}`)
 			reset(id)
 			const replay = pending.get(id) ?? []
 			pending.clear()
@@ -204,6 +205,7 @@ export function useLiveTranscript(): LiveView {
 		}
 
 		const end = ({ payload }: { payload: RecordFinishPayload | RecordErrorPayload }) => {
+			logToFile('info', `recording ${payload.sessionId} (${payload.origin}) ended; the live transcript was bound to ${bound}`)
 			finished.add(payload.sessionId)
 			pending.delete(payload.sessionId)
 			setLiveActive(false)
@@ -217,7 +219,11 @@ export function useLiveTranscript(): LiveView {
 			listen<RecordErrorPayload>('record_error', end),
 		]
 		const unbind = onNormalSession(bind)
+		// Mid-recording, a mount without an unmount before it is a reloaded page, and an unmount is the
+		// main screen going away: either way the UI no longer shows the recording, which goes on.
+		logToFile('info', 'live transcript listening')
 		return () => {
+			logToFile('warn', `live transcript stopped listening, bound to ${bound}`)
 			unbind()
 			for (const unlisten of unlisteners) void unlisten.then((dispose) => dispose())
 			// Nobody hears the session end any more; the queue must not wait for it forever.

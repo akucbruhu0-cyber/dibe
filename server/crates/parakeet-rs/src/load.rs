@@ -41,7 +41,9 @@ impl Model {
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let started = Instant::now();
-        eprintln!("[parakeet][load] begin path={}", path.as_ref().display());
+        if crate::debug_logging() {
+            eprintln!("[parakeet][load] begin path={}", path.as_ref().display());
+        }
         let path = CString::new(path.as_ref().to_string_lossy().as_bytes()).map_err(|_| Error::InvalidPath)?;
         let mut weights = ptr::null_mut();
         let gguf = unsafe {
@@ -108,17 +110,19 @@ impl Model {
         if model.device.is_none() {
             model.device = unsafe { DeviceWeights::load_cpu_repacked(model.weights) };
         }
-        eprintln!(
-            "[parakeet][load] done elapsed_ms={} variant={} tensors={} backend={}",
-            started.elapsed().as_millis(),
-            model.info.variant,
-            model.info.tensor_count,
-            match &model.device {
-                Some(device) if device.cpu => "cpu-repacked",
-                Some(_) => "gpu",
-                None => "cpu",
-            }
-        );
+        if crate::debug_logging() {
+            eprintln!(
+                "[parakeet][load] done elapsed_ms={} variant={} tensors={} backend={}",
+                started.elapsed().as_millis(),
+                model.info.variant,
+                model.info.tensor_count,
+                match &model.device {
+                    Some(device) if device.cpu => "cpu-repacked",
+                    Some(_) => "gpu",
+                    None => "cpu",
+                }
+            );
+        }
         Ok(model)
     }
 
@@ -241,7 +245,9 @@ impl DeviceWeights {
             count += 1;
             tensor = sys::ggml_get_next_tensor(source, tensor);
         }
-        eprintln!("[parakeet][load] uploading_tensors={} backend=gpu", count);
+        if crate::debug_logging() {
+            eprintln!("[parakeet][load] uploading_tensors={} backend=gpu", count);
+        }
         let ctx = sys::ggml_init(sys::ggml_init_params {
             mem_size: sys::ggml_tensor_overhead() * (count + 32),
             mem_buffer: ptr::null_mut(),
@@ -275,7 +281,9 @@ impl DeviceWeights {
             sys::ggml_backend_tensor_set(dst, (*src).data, 0, sys::ggml_nbytes(src));
             src = sys::ggml_get_next_tensor(source, src);
         }
-        eprintln!("[parakeet][load] upload_complete tensors={}", count);
+        if crate::debug_logging() {
+            eprintln!("[parakeet][load] upload_complete tensors={}", count);
+        }
         Ok(Some(Self {
             ctx,
             buffer,

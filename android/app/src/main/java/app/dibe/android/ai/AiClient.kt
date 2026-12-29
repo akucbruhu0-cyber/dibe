@@ -25,45 +25,84 @@ import java.net.MalformedURLException
 import java.net.URL
 
 /** Port of desktop/src/lib/ai/client.ts: same presets, placeholders and context chunking. */
-class AiClient {
+class AiClient(
+    // Fixed addresses; parameters only so a test can point them at its local server.
+    private val claudeUrl: String = CLAUDE_URL,
+    private val geminiBaseUrl: String = GEMINI_OPENAI_BASE_URL,
+) {
     /**
      * Summary of [record] in [uiLanguage] (a language name, e.g. "Hebrew"). Throws [AiException].
      * A transcript too long for the context is summarized in parts and the parts summarized again.
      * [speakerLabel] names unnamed speakers in the text the model reads, as the desktop's localized label does.
+     * [files] go with the final request only, so a long transcript's parts are not each sent the same ones.
      */
-    suspend fun summarize(record: TranscriptRecord, settings: AiSettings, uiLanguage: String, speakerLabel: String = "Speaker"): String {
+    suspend fun summarize(
+        record: TranscriptRecord,
+        settings: AiSettings,
+        uiLanguage: String,
+        speakerLabel: String = "Speaker",
+        files: List<Attachment> = emptyList(),
+    ): String {
         if (record.segments.isEmpty()) throw AiException(AiException.Kind.BAD_RESPONSE, "The transcript is empty")
         val template = settings.summaryPrompt
+        val withVisuals = Prompts.visualsApply(settings.preset)
+        val system = Prompts.summarySystem(uiLanguage, withVisuals)
         val speakers = speakersOf(record)
         fun fill(transcript: String) = fillPrompt(template, transcript = transcript, language = uiLanguage, speakers = speakers)
-        val chunks = chunkLines(transcriptText(record, speakerLabel).split("\n"), fill(""), settings.contextTokens)
+        // Attached text shares the context with the transcript, so it is part of what every piece must fit beside.
+        val frame = inlineTextFiles(fill(""), files)
+        transcriptRoom(frame, files, settings.contextTokens)
+        // The final request's system message is the longest a piece travels with.
+        val chunks = chunkLines(transcriptText(record, speakerLabel).split("\n"), "$system\n$frame", settings.contextTokens)
         var source = chunks[0]
         if (chunks.size > 1) {
             // The model sees the partial summaries as the transcript, so the user's prompt still applies.
-            val parts = chunks.map { complete(settings, fill(it)).jsTrim() }
+            val partSystem = Prompts.partSystem(uiLanguage)
+            val parts = chunks.map { complete(settings, fill(it), system = partSystem).jsTrim() }
             source = parts.withIndex().joinToString("\n\n") { (index, part) -> "--- Part ${index + 1} of ${parts.size} ---\n$part" }
         }
-        return complete(settings, fill(source)).jsTrim().ifEmpty {
+        val answer = complete(settings, inlineTextFiles(fill(source), files), files, system)
+        // A translation is asked for no scores, so nothing in it is a visual to judge.
+        return (if (withVisuals) applyScores(answer, final = true).text else answer).jsTrim().ifEmpty {
             throw AiException(AiException.Kind.BAD_RESPONSE, "The model returned an empty summary")
         }
     }
 
     /**
-     * [summary] with charts and diagrams added under its headings (see [VisualPass]). The transcript
-     * goes along as far as it fits beside the summary; a long one is cut, the summary still carries it.
-     * Throws [AiException].
+     * The model's answer to the manual "Add a chart": one visual of [kind] showing [request], for
+     * [insertManualVisual] to place in [summary] as it is by then; empty when the recording holds nothing
+     * that fits. The transcript goes along as far as it fits beside the summary. Throws [AiException].
      */
-    suspend fun visualize(record: TranscriptRecord, summary: String, settings: AiSettings, uiLanguage: String, speakerLabel: String = "Speaker"): String {
-        val template = VisualPass.PROMPT.replace("{summary}", summary)
-        val transcript = chunkLines(transcriptText(record, speakerLabel).split("\n"), fillPrompt(template, transcript = "", language = uiLanguage), settings.contextTokens)[0]
-        return VisualPass.merge(summary, complete(settings, fillPrompt(template, transcript = transcript, language = uiLanguage)))
+    suspend fun addVisual(
+        record: TranscriptRecord,
+        summary: String,
+        kind: VisualKind,
+        request: String,
+        settings: AiSettings,
+        uiLanguage: String,
+        speakerLabel: String = "Speaker",
+    ): String {
+        val system = Prompts.summarySystem(uiLanguage, withVisuals = false)
+        val frame = Prompts.manualRequest(kind, request, summary, "", uiLanguage)
+        val transcript = chunkLines(transcriptText(record, speakerLabel).split("\n"), "$system\n$frame", settings.contextTokens)[0]
+        return complete(settings, Prompts.manualRequest(kind, request, summary, transcript, uiLanguage), system = system)
     }
 
     /** Answer to a question about [record], with its earlier thread as context. Throws [AiException]. */
-    suspend fun ask(record: TranscriptRecord, question: String, settings: AiSettings, uiLanguage: String, speakerLabel: String = "Speaker"): String {
+    suspend fun ask(
+        record: TranscriptRecord,
+        question: String,
+        settings: AiSettings,
+        uiLanguage: String,
+        speakerLabel: String = "Speaker",
+        files: List<Attachment> = emptyList(),
+    ): String {
         if (question.jsTrim().isEmpty()) throw AiException(AiException.Kind.BAD_RESPONSE, "The question is empty")
-        val prompt = askPrompt(record, question, settings.contextTokens, uiLanguage, speakerLabel)
-        return complete(settings, prompt).jsTrim().ifEmpty {
+        val attached = inlineTextFiles("", files)
+        transcriptRoom(attached, files, settings.contextTokens)
+        val prompt = askPrompt(record, question, settings.contextTokens, speakerLabel, utf8Bytes(attached))
+        val answer = complete(settings, inlineTextFiles(prompt, files), files, Prompts.askSystem(uiLanguage))
+        return applyScores(answer, final = true).text.jsTrim().ifEmpty {
             throw AiException(AiException.Kind.BAD_RESPONSE, "The model returned an empty answer")
         }
     }
@@ -100,7 +139,8 @@ class AiClient {
         return AiModels.ordered(platform, models, official)
     }
 
-    private suspend fun complete(settings: AiSettings, prompt: String): String {
+    /** One request; [system] (omitted when empty) carries the fixed rules, [prompt] the task and its material. */
+    private suspend fun complete(settings: AiSettings, prompt: String, files: List<Attachment> = emptyList(), system: String = ""): String {
         val model = settings.model.ifBlank { defaultModel(settings.platform) }
         val maxTokens = outputTokens(settings.contextTokens)
         return when (settings.platform) {
@@ -108,7 +148,9 @@ class AiClient {
                 val body = buildJsonObject {
                     put("model", model)
                     put("prompt", prompt)
+                    if (system.isNotEmpty()) put("system", system)
                     put("stream", false)
+                    ollamaImages(files)?.let { put("images", it) }
                     putJsonObject("options") {
                         put("num_ctx", settings.contextTokens)
                         put("num_predict", maxTokens)
@@ -119,20 +161,26 @@ class AiClient {
             }
             AiPlatform.CLAUDE -> {
                 if (settings.claudeApiKey.isBlank()) throw AiException(AiException.Kind.NO_KEY, "Claude: no API key")
-                val response = request(CLAUDE_URL, claudeHeaders(settings), chatBody(model, maxTokens, prompt), "Claude")
+                val body = chatBody(model, maxTokens, messageContent(AiPlatform.CLAUDE, prompt, files), system, claude = true)
+                val response = request(claudeUrl, claudeHeaders(settings), body, "Claude")
                 response.field("content").item(0).field("text").string() ?: ""
             }
-            AiPlatform.OPENAI -> openAiCompatible(openAiBase(settings), settings.openaiApiKey, model, maxTokens, prompt, "OpenAI")
+            AiPlatform.OPENAI -> {
+                val base = openAiBase(settings)
+                val body = chatBody(model, maxTokens, messageContent(AiPlatform.OPENAI, prompt, files), system)
+                openAiCompatible(base, settings.openaiApiKey, body, "OpenAI")
+            }
             AiPlatform.GEMINI -> {
                 if (settings.geminiApiKey.isBlank()) throw AiException(AiException.Kind.NO_KEY, "Gemini: no API key")
                 // Google serves Gemini behind an OpenAI-compatible API, so it shares that client.
-                openAiCompatible(GEMINI_OPENAI_BASE_URL, settings.geminiApiKey, model, maxTokens, prompt, "Gemini")
+                val body = chatBody(model, maxTokens, messageContent(AiPlatform.GEMINI, prompt, files), system)
+                openAiCompatible(geminiBaseUrl, settings.geminiApiKey, body, "Gemini")
             }
         }
     }
 
-    private suspend fun openAiCompatible(baseUrl: String, apiKey: String, model: String, maxTokens: Int, prompt: String, label: String): String {
-        val response = request("${baseUrl.trimEnd('/')}/chat/completions", bearer(apiKey), chatBody(model, maxTokens, prompt), label)
+    private suspend fun openAiCompatible(baseUrl: String, apiKey: String, body: JsonObject, label: String): String {
+        val response = request("${baseUrl.trimEnd('/')}/chat/completions", bearer(apiKey), body, label)
         return response.field("choices").item(0).field("message").field("content").string() ?: ""
     }
 
@@ -147,14 +195,20 @@ class AiClient {
         return settings.openaiBaseUrl.ifBlank { OPENAI_BASE_URL }
     }
 
-    private fun chatBody(model: String, maxTokens: Int, prompt: String) = buildJsonObject {
+    /** Claude takes [system] as a top-level field; OpenAI-compatible APIs as the first message. */
+    private fun chatBody(model: String, maxTokens: Int, content: JsonElement, system: String, claude: Boolean = false) = buildJsonObject {
         put("model", model)
         put("max_tokens", maxTokens)
         put("stream", false)
+        if (claude && system.isNotEmpty()) put("system", system)
         putJsonArray("messages") {
+            if (!claude && system.isNotEmpty()) addJsonObject {
+                put("role", "system")
+                put("content", system)
+            }
             addJsonObject {
                 put("role", "user")
-                put("content", prompt)
+                put("content", content)
             }
         }
     }
@@ -269,6 +323,15 @@ class AiClient {
         fun utf8Bytes(value: String): Int =
             value.codePoints().map { code -> if (code <= 0x7f) 1 else if (code <= 0x7ff) 2 else if (code <= 0xffff) 3 else 4 }.sum()
 
+        /** The bytes left for the transcript beside [frame]; throws when attached text would crowd it out. */
+        fun transcriptRoom(frame: String, files: List<Attachment>, contextTokens: Int): Int {
+            val budget = inputBudgetBytes(contextTokens)
+            if (utf8Bytes(frame) > budget / 2 && files.any { it.kind == AttachmentKind.TEXT }) {
+                throw AiException(AiException.Kind.ATTACHMENTS_TOO_LONG, "The attached files are too long for this model's context")
+            }
+            return budget - utf8Bytes(frame)
+        }
+
         /** Fill `{transcript}`, `{text}`, `{language}`, `{speakers}`; `%s` still works for old prompts. */
         fun fillPrompt(template: String, transcript: String? = null, text: String? = null, language: String? = null, speakers: String? = null): String {
             val body = transcript ?: text ?: ""
@@ -310,17 +373,24 @@ class AiClient {
         fun speakersOf(record: TranscriptRecord): String =
             record.speakerNames.orEmpty().entries.sortedBy { it.key.toIntOrNull() ?: Int.MAX_VALUE }.joinToString(", ") { it.value }
 
-        /** The desktop's question prompt (use-summaries.ts `ask`). */
-        fun askPrompt(record: TranscriptRecord, question: String, contextTokens: Int, uiLanguage: String, speakerLabel: String): String {
+        /**
+         * The desktop's question request (use-summaries.ts `ask`); its instructions are [Prompts.askSystem].
+         * [attachedBytes] is what attached files add to it.
+         */
+        fun askPrompt(
+            record: TranscriptRecord,
+            question: String,
+            contextTokens: Int,
+            speakerLabel: String,
+            attachedBytes: Int = 0,
+        ): String {
             // The whole transcript when it fits, otherwise the summary, which still answers most questions.
             val transcript = transcriptText(record, speakerLabel)
-            val budget = inputBudgetBytes(contextTokens) - 4_000
+            val budget = inputBudgetBytes(contextTokens) - attachedBytes - 4_000
             val fits = utf8Bytes(transcript) < budget
             val context = if (fits) transcript else record.summary ?: transcript.take(maxOf(0, budget))
             val history = record.thread.orEmpty().joinToString("\n\n") { "Q: ${it.question}\nA: ${it.answer}" }
             return listOf(
-                "Answer the question about this transcript in $uiLanguage, using markdown. Be direct and specific; quote the transcript where it helps. If the transcript does not say, say so.",
-                VisualPass.ASK.replace("{language}", uiLanguage),
                 "Transcript${if (fits) "" else " (summary)"}:\n\"\"\"\n$context\n\"\"\"",
                 if (history.isNotEmpty()) "Earlier questions:\n$history" else "",
                 "Question: ${question.jsTrim()}",
@@ -357,5 +427,5 @@ class AiClient {
 
 class AiException(val kind: Kind, message: String) : Exception(message) {
     /** INSECURE: a key would go out over plain http to a host off the local network. */
-    enum class Kind { NO_KEY, AUTH, NETWORK, RATE_LIMIT, SERVER, BAD_RESPONSE, INSECURE }
+    enum class Kind { NO_KEY, AUTH, NETWORK, RATE_LIMIT, SERVER, BAD_RESPONSE, INSECURE, ATTACHMENTS_TOO_LONG }
 }

@@ -1,25 +1,22 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { defaultRangeExtractor, useVirtualizer, type Range as VirtualRange } from '@tanstack/react-virtual'
-import { ArrowDownToLine, AudioLines, Play } from 'lucide-react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDownToLine, AudioLines } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { m } from '~/paraglide/messages.js'
 import { getLocale, getTextDirection } from '~/paraglide/runtime.js'
 import { Button } from '~/components/ui/button'
-import { formatTimestamp, type Segment, type SpeakerNames } from '~/lib/transcript'
-import { cn } from '~/lib/style'
 import { usePreferenceProvider } from '~/providers/preference'
 import { useSession } from '../session'
 import type { Job } from '../hooks/use-transcribe-queue'
-import { canEditTranscript, textSizeClass, type TranscriptTab, type TranscriptViewOptions } from '../hooks/use-transcript-view'
-import { PLAYER_SEEK_EVENT, PLAYER_TOGGLE_EVENT, PLAYER_TIME_EVENT, type PlayerTimeDetail } from './player-bar'
+import { canEditTranscript, type TranscriptTab, type TranscriptViewOptions } from '../hooks/use-transcript-view'
+import { useFindSource, type FindSource } from '~/components/find-bar'
+import { PLAYER_TOGGLE_EVENT, PLAYER_TIME_EVENT, type PlayerTimeDetail } from './player-bar'
 import { ProjectNameEditor } from './project-name-editor'
 import QuietRow from './quiet-row'
-import { SpeakerLabel } from './speaker-label'
+import { CENTISECONDS_PER_SECOND, SegmentBlock, type CaretIntent, type EditTarget } from './segment-block'
 import SummaryView from './summary-view'
 import { EdgeFade } from '~/components/edge-fade'
-
-/** Segment timestamps are centiseconds (see `formatTimestamp` / `asJson` in lib/transcript). */
-const CENTISECONDS_PER_SECOND = 100
+import { SparkIcon } from '~/components/spark-icon'
 
 /** Keys that scroll the transcript, so pressing one means the reader is steering. */
 const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']
@@ -27,354 +24,12 @@ const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'
 /** How close to the tail counts as being back at the bottom, in pixels. */
 const BOTTOM_STICK_PX = 96
 
-/** Where an edit should put the caret when the editor opens. */
-type CaretIntent = { start: number; end: number } | 'start' | 'end'
-
-interface EditTarget {
-	index: number
-	caret: CaretIntent
-}
-
-function Highlight({ text, query }: { text: string; query: string }) {
-	if (!query) return <>{text}</>
-	const parts = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig'))
-	return (
-		<>
-			{parts.map((part, index) =>
-				part.toLowerCase() === query.toLowerCase() ? (
-					<mark key={index} className="rounded bg-primary text-foreground">
-						{part}
-					</mark>
-				) : (
-					<span key={index}>{part}</span>
-				),
-			)}
-		</>
-	)
-}
-
-/**
- * Character offset inside `element` for a viewport point — this is what makes a click land the caret
- * where the pointer is instead of at the end of the line.
- */
-function offsetFromPoint(element: HTMLElement, x: number, y: number): number | null {
-	const document_ = element.ownerDocument
-	let container: Node | null = null
-	let offset = 0
-	// caretRangeFromPoint is the WebKit/Chromium spelling, caretPositionFromPoint the standard one.
-	const legacy = (document_ as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null }).caretRangeFromPoint
-	if (legacy) {
-		const range = legacy.call(document_, x, y)
-		if (range) {
-			container = range.startContainer
-			offset = range.startOffset
-		}
-	} else if (document_.caretPositionFromPoint) {
-		const position = document_.caretPositionFromPoint(x, y)
-		if (position) {
-			container = position.offsetNode
-			offset = position.offset
-		}
-	}
-	if (!container || !element.contains(container)) return null
-	const measure = document_.createRange()
-	measure.selectNodeContents(element)
-	try {
-		measure.setEnd(container, offset)
-	} catch {
-		return null
-	}
-	return measure.toString().length
-}
-
-/** The selection the user dragged inside `element`, as offsets into its text. */
-function selectionRangeIn(element: HTMLElement): { start: number; end: number } | null {
-	const selection = element.ownerDocument.getSelection()
-	if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null
-	const range = selection.getRangeAt(0)
-	if (!element.contains(range.startContainer) || !element.contains(range.endContainer)) return null
-	const measure = element.ownerDocument.createRange()
-	measure.selectNodeContents(element)
-	try {
-		measure.setEnd(range.startContainer, range.startOffset)
-		const start = measure.toString().length
-		measure.setEnd(range.endContainer, range.endOffset)
-		const end = measure.toString().length
-		return { start, end }
-	} catch {
-		return null
-	}
-}
-
-interface SegmentEditorProps {
-	initialText: string
-	caret: CaretIntent
-	textSizeClassName: string
-	onCommit: (text: string, then?: 'next' | 'previous') => void
-	onCancel: () => void
-	onMove: (direction: 1 | -1, caret: CaretIntent) => void
-}
-
-/**
- * Mounted only while a line is being edited, so every edit starts from the segment's current text —
- * and the caret lands where the click did instead of at the end.
- */
-function SegmentEditor({ initialText, caret, textSizeClassName, onCommit, onCancel, onMove }: SegmentEditorProps) {
-	const textareaRef = useRef<HTMLTextAreaElement>(null)
-	// Set once the edit ended, so the blur that follows a commit or a cancel does not commit again.
-	const settledRef = useRef(false)
-	const [draft, setDraft] = useState(initialText)
-
-	useEffect(() => {
-		const textarea = textareaRef.current
-		if (!textarea) return
-		const length = textarea.value.length
-		const range = caret === 'start' ? { start: 0, end: 0 } : caret === 'end' ? { start: length, end: length } : caret
-		textarea.focus({ preventScroll: true })
-		textarea.setSelectionRange(Math.min(range.start, length), Math.min(range.end, length))
-		return () => {
-			// Closed from the outside (file switch, search): whatever blur follows must not commit.
-			settledRef.current = true
-		}
-	}, [])
-
-	// The editor grows with the text instead of scrolling inside a fixed box.
-	useEffect(() => {
-		const textarea = textareaRef.current
-		if (!textarea) return
-		textarea.style.height = 'auto'
-		textarea.style.height = `${textarea.scrollHeight}px`
-	}, [draft])
-
-	function commit(then?: 'next' | 'previous') {
-		if (settledRef.current) return
-		settledRef.current = true
-		const next = draft.trim()
-		// An empty segment would be lost text, not an edit: fall back to what was there.
-		if (next && next !== initialText) onCommit(next, then)
-		else if (then) onMove(then === 'next' ? 1 : -1, then === 'next' ? 'start' : 'end')
-		else onCancel()
-	}
-
-	function cancel() {
-		if (settledRef.current) return
-		settledRef.current = true
-		onCancel()
-	}
-
-	function onKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-		const textarea = event.currentTarget
-		if (event.key === 'Escape') {
-			event.preventDefault()
-			cancel()
-			return
-		}
-		// Enter moves to the next line the way a list editor does; Shift+Enter breaks the line.
-		if (event.key === 'Enter' && !event.shiftKey) {
-			event.preventDefault()
-			commit('next')
-			return
-		}
-		if (event.key === 'Tab') {
-			event.preventDefault()
-			commit(event.shiftKey ? 'previous' : 'next')
-			return
-		}
-		const atStart = textarea.selectionStart === 0 && textarea.selectionEnd === 0
-		const atEnd = textarea.selectionStart === textarea.value.length && textarea.selectionEnd === textarea.value.length
-		if (event.key === 'ArrowUp' && atStart) {
-			event.preventDefault()
-			commit('previous')
-			return
-		}
-		if (event.key === 'ArrowDown' && atEnd) {
-			event.preventDefault()
-			commit('next')
-		}
-	}
-
-	return (
-		<textarea
-			ref={textareaRef}
-			value={draft}
-			rows={1}
-			autoComplete="off"
-			autoCorrect="off"
-			autoCapitalize="none"
-			spellCheck={false}
-			aria-label={m.editLine()}
-			onChange={(event) => setDraft(event.target.value)}
-			onBlur={() => commit()}
-			onKeyDown={onKeyDown}
-			className={cn(
-				'block w-full resize-none overflow-hidden rounded-md border-0 bg-transparent p-0 text-foreground outline-none focus:outline-none focus:ring-0',
-				textSizeClassName,
-			)}
-		/>
-	)
-}
-
-interface SegmentBlockProps {
-	segment: Segment
-	/** index inside `job.segments` — search filtering means it is not the render index */
-	index: number
-	query: string
-	animate: boolean
-	editable: boolean
-	editing: EditTarget | null
-	active: boolean
-	options: TranscriptViewOptions
-	speakerNames?: SpeakerNames
-	/** Every speaker index the transcript knows, so a line can be moved to one of them. */
-	speakers: number[]
-	onStartEdit: (index: number, caret: CaretIntent) => void
-	onCancel: () => void
-	onCommit: (index: number, text: string, then?: 'next' | 'previous') => void
-	onMove: (index: number, direction: 1 | -1, caret: CaretIntent) => void
-	onRenameSpeaker: (speaker: number, name: string) => void
-	onAssignSpeaker: (index: number, speaker: number) => void
-}
-
-const SegmentBlock = memo(function SegmentBlock({
-	segment,
-	index,
-	query,
-	animate,
-	editable,
-	editing,
-	active,
-	options,
-	speakerNames,
-	speakers,
-	onStartEdit,
-	onCancel,
-	onCommit,
-	onMove,
-	onRenameSpeaker,
-	onAssignSpeaker,
-}: SegmentBlockProps) {
-	const textRef = useRef<HTMLSpanElement>(null)
-
-	const text = segment.text.trim()
-	const isEditing = editing !== null
-
-	const beginEditFromPointer = useCallback(
-		(event: React.MouseEvent) => {
-			if (!editable || isEditing) return
-			const node = textRef.current
-			if (!node) return
-			// A drag-selection carries into the editor; a plain click drops the caret where it landed.
-			const selected = selectionRangeIn(node)
-			const at = selected ?? offsetFromPoint(node, event.clientX, event.clientY)
-			onStartEdit(index, typeof at === 'number' ? { start: at, end: at } : (at ?? 'end'))
-		},
-		[editable, index, isEditing, onStartEdit],
-	)
-
-	const seek = useCallback(() => {
-		window.dispatchEvent(new CustomEvent(PLAYER_SEEK_EVENT, { detail: { seconds: segment.start / CENTISECONDS_PER_SECOND } }))
-	}, [segment.start])
-
-	const timestamp = formatTimestamp(segment.start, false, '', false)
-
-	return (
-		<motion.div
-			data-segment-index={index}
-			initial={animate ? { opacity: 0, y: 4 } : false}
-			animate={{ opacity: 1, y: 0 }}
-			transition={{ duration: 0.15, ease: 'easeOut' }}
-			className={cn(
-				'group relative -mx-3 flex gap-3 rounded-xl px-3 py-2 transition-colors duration-150',
-				!active && editable && !isEditing && 'hover:bg-muted/40',
-			)}>
-			{/*
-			 * The line being spoken gets a wash that fades out along the text instead of a block of
-			 * colour with a hard edge — it reads as lighting rather than selection, and it can cross-fade.
-			 */}
-			<span
-				aria-hidden
-				className={cn(
-					'pointer-events-none absolute inset-0 rounded-xl bg-gradient-to-r from-foreground/[0.07] via-foreground/[0.04] to-transparent transition-opacity duration-500 ease-out rtl:bg-gradient-to-l',
-					active ? 'opacity-100' : 'opacity-0',
-				)}
-			/>
-
-			{/* Gutter: the timestamp doubles as the play button, so playing a line is one click. */}
-			<button
-				type="button"
-				onClick={seek}
-				aria-label={m.playFromHere()}
-				title={timestamp}
-				className={cn(
-					'group/play relative z-10 mt-[3px] flex h-5 shrink-0 cursor-pointer items-center justify-end rounded-sm font-mono text-[11px] tracking-tight tabular-nums transition-colors duration-150 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/80',
-					options.showTimestamps ? 'w-[52px]' : 'w-4',
-					active ? 'text-primary-strong' : 'text-muted-foreground hover:text-foreground',
-				)}>
-				{options.showTimestamps && <span className="transition-opacity duration-150 group-hover/play:opacity-0">{timestamp}</span>}
-				<Play
-					aria-hidden
-					className={cn(
-						'h-3 w-3 fill-current transition-opacity duration-150',
-						options.showTimestamps ? 'absolute end-0 opacity-0 group-hover/play:opacity-100' : 'opacity-0 group-hover:opacity-100',
-					)}
-				/>
-			</button>
-
-			<div className="relative min-w-0 flex-1">
-				{options.showSpeakers && (
-					<SpeakerLabel
-						speaker={segment.speaker}
-						speakers={speakers}
-						speakerNames={speakerNames}
-						editable={editable}
-						onRename={onRenameSpeaker}
-						onAssign={(speaker) => onAssignSpeaker(index, speaker)}
-					/>
-				)}
-
-				{editing ? (
-					<SegmentEditor
-						initialText={text}
-						caret={editing.caret}
-						textSizeClassName={textSizeClass[options.textSize]}
-						onCommit={(next, then) => onCommit(index, next, then)}
-						onCancel={onCancel}
-						onMove={(direction, caret) => onMove(index, direction, caret)}
-					/>
-				) : (
-					<span
-						ref={textRef}
-						role={editable ? 'textbox' : undefined}
-						tabIndex={editable ? 0 : undefined}
-						onClick={editable ? beginEditFromPointer : undefined}
-						onKeyDown={(event) => {
-							if (!editable) return
-							if (event.key === 'Enter') {
-								event.preventDefault()
-								onStartEdit(index, 'end')
-							}
-						}}
-						className={cn(
-							'block whitespace-pre-wrap text-justify text-foreground',
-							textSizeClass[options.textSize],
-							editable && 'cursor-text rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
-						)}>
-						<Highlight text={text} query={query} />
-					</span>
-				)}
-			</div>
-		</motion.div>
-	)
-})
-
 export default function TranscriptView({
 	job,
-	query,
 	options,
 	tab = 'transcript',
 }: {
 	job: Job
-	query: string
 	options: TranscriptViewOptions
 	tab?: TranscriptTab
 }) {
@@ -399,12 +54,7 @@ export default function TranscriptView({
 	followingRef.current = following
 	playingRef.current = playing
 
-	// Filtering keeps the original index so an edit lands on the right segment.
-	const visible = useMemo(() => {
-		const all = job.segments.map((segment, index) => ({ segment, index }))
-		if (!query) return all
-		return all.filter(({ segment }) => segment.text.toLowerCase().includes(query.toLowerCase()))
-	}, [job.segments, query])
+	const visible = useMemo(() => job.segments.map((segment, index) => ({ segment, index })), [job.segments])
 
 	const editingVisibleIndex = useMemo(() => (editing ? visible.findIndex((entry) => entry.index === editing.index) : -1), [editing, visible])
 	const extractRange = useCallback(
@@ -440,19 +90,15 @@ export default function TranscriptView({
 		const observer = new ResizeObserver(update)
 		if (list.parentElement) observer.observe(list.parentElement)
 		return () => observer.disconnect()
-	}, [job.id, job.status, query, visible.length])
+	}, [job.id, job.status, visible.length])
 
-	// Switching file, searching or a new run must never leave an editor open over other text.
+	// Switching file or a new run must never leave an editor open over other text.
 	useEffect(() => {
 		setEditing(null)
 		setActiveIndex(-1)
 		setPlaying(false)
 		setFollowing(true)
 	}, [job.id])
-
-	useEffect(() => {
-		setEditing(null)
-	}, [query])
 
 	useEffect(() => {
 		if (!editable) setEditing(null)
@@ -611,6 +257,23 @@ export default function TranscriptView({
 		[job.segments],
 	)
 
+	// The list is virtualized, so Cmd/Ctrl+F searches the data and asks for the row. Moving to a match
+	// is the reader leaving the live edge: following would scroll away from it.
+	const findSource = useMemo<FindSource | null>(
+		() =>
+			tab === 'transcript'
+				? {
+						lines: job.segments.map((segment) => segment.text),
+						scrollToRow: (row) => {
+							setFollowing(false)
+							rowVirtualizer.scrollToIndex(row, { align: 'center' })
+						},
+					}
+				: null,
+		[job.segments, rowVirtualizer, tab],
+	)
+	useFindSource(findSource)
+
 	const showJump = playing && jumpVisible && !following && activeIndex >= 0 && tab === 'transcript'
 	const canTranscribeSaved =
 		job.hydrated === true && ['done', 'error', 'cancelled'].includes(job.status) && job.segments.length === 0 && Boolean(job.savedPath && job.path)
@@ -628,14 +291,14 @@ export default function TranscriptView({
 						onRename={(name) => queue.renameJob(job.id, name)}
 					/>
 
-					{job.status === 'error' && <p className="mb-8 text-sm text-destructive">{job.error}</p>}
+					{job.status === 'error' && <p className="mb-8 rounded-xl bg-error-surface px-4 py-2.5 text-sm text-foreground">{job.error}</p>}
 
-					{canTranscribeSaved && !query ? (
+					{canTranscribeSaved ? (
 						<div className="flex min-h-[46vh] items-center justify-center py-10">
 							<div
 								dir={interfaceDirection}
-								className="flex w-full max-w-md flex-col items-center rounded-2xl border border-border/60 bg-card/55 px-8 py-10 text-center shadow-xs">
-								<div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
+								className="flex w-full max-w-md flex-col items-center rounded-2xl border border-border bg-muted px-8 py-10 text-center">
+								<div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-card text-muted-foreground">
 									<AudioLines className="h-5 w-5" />
 								</div>
 								<h2 className="text-base font-semibold text-foreground">{m.recordingReady()}</h2>
@@ -651,7 +314,7 @@ export default function TranscriptView({
 						</div>
 					) : visible.length === 0 ? (
 						<p className="text-sm text-muted-foreground">
-							{query ? m.noMatchingLines() : running ? m.transcriptWillDisplayedShortly() : job.status === 'queued' ? m.loading() : ''}
+							{running ? m.transcriptWillDisplayedShortly() : job.status === 'queued' ? m.loading() : ''}
 						</p>
 					) : null}
 
@@ -668,7 +331,6 @@ export default function TranscriptView({
 									<SegmentBlock
 										segment={segment}
 										index={index}
-										query={query}
 										animate={running}
 										editable={editable}
 										editing={editing?.index === index ? editing : null}
@@ -688,14 +350,20 @@ export default function TranscriptView({
 						})}
 					</div>
 
-					{running && <div className={cn('mt-8 h-4 w-24 animate-pulse rounded-full bg-muted')} />}
+					{/* The working edge: the model is still transcribing, so this is what glows. */}
+					{running && (
+						<div data-glow="on" className="glow mt-8 inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm text-muted-foreground">
+							<SparkIcon className="h-3.5 w-3.5" />
+							{m.transcribing()}
+						</div>
+					)}
 				</div>
 			</div>
 
 			{/* Scrolling away stops the follow; this brings it back instead of hunting for the line. */}
 			{/* AnimatePresence keeps the pill mounted long enough to fade back out. */}
 			<AnimatePresence>
-			<EdgeFade />
+				<EdgeFade />
 				{showJump && (
 					<motion.button
 						type="button"

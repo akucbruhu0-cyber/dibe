@@ -11,12 +11,14 @@ use super::CommandError;
 use crate::error::LogError;
 use crate::ffmpeg::{get_local_time, get_vibe_temp_folder};
 use crate::recording::capture::{self, build_capture, LevelMeter};
-use crate::recording::finalize::{finalize_captures, remove_files};
+use crate::recording::finalize::{finalize_captures, remove_files, Capture};
 use crate::recording::recovery::{
     self, capture_path, in_progress_dir, repair_wav_header, PendingRecovery, RecoveredRecording, BYTES_PER_SAMPLE,
 };
-use crate::recording::session::{ActiveRecording, AlreadyRecording, RecordingOrigin, RecordingState, StreamHandle};
-use crate::recording::writer::{spawn_writer, WriterHandle, CHECKPOINT_EVERY};
+use crate::recording::session::{
+    ActiveRecording, AlreadyRecording, DeviceFailure, FailedDevice, RecordingOrigin, RecordingState, StreamHandle,
+};
+use crate::recording::writer::{spawn_writer, Limits, WriterHandle};
 use crate::server::live::{LiveClient, LiveOptions, LiveTranscript, StoppingLive};
 
 #[derive(Serialize, Deserialize)]
@@ -142,6 +144,11 @@ pub async fn start_record(
         return Err(eyre!("At least one audio device is required").into());
     }
     let session_id = state.try_begin(origin)?;
+    let device_names: Vec<&str> = devices.iter().map(|device| device.name.as_str()).collect();
+    tracing::info!(
+        "recording {session_id} starting: origin {origin:?}, devices {device_names:?}, live {}",
+        live.is_some()
+    );
     let mut recording = ActiveRecording::new(session_id.clone(), origin, recording_name);
     if let Err(error) = start_streams(&app_handle, devices, &mut recording, live) {
         // Free the slot for the next attempt and stop the streams that did start.
@@ -169,7 +176,7 @@ fn discard_recording(recording: ActiveRecording) {
     if let Some(live) = recording.live {
         live.stop();
     }
-    remove_files(closed.files.into_iter().map(|(path, _)| path));
+    remove_files(closed.devices.into_iter().flatten().map(|(path, _)| path));
 }
 
 fn start_streams(
@@ -216,12 +223,14 @@ fn start_streams(
             move || meter.emit_if_due(&app_handle)
         };
         let live = recording.live.as_ref().map(|live| live.feed(device_index));
+        let on_error = end_on_write_error(app_handle, &recording.session_id, device_index);
         let writer = spawn_writer(
             path.clone(),
             spec,
             rx,
-            CHECKPOINT_EVERY,
+            Limits::default(),
             emit_level,
+            on_error,
             live,
             recording.paused.clone(),
         )?;
@@ -256,9 +265,13 @@ fn open_device(host: &cpal::Host, device: &AudioDevice) -> Result<(Device, Suppo
 /// A session that is not the active one (already finished, or never started) is ignored.
 pub async fn stop_record(app_handle: AppHandle, state: State<'_, RecordingState>, session_id: String) -> Result<()> {
     let Some(recording) = state.take(&session_id) else {
-        tracing::debug!("stop_record ignored: session {session_id} is not active");
+        tracing::info!("stop_record ignored: session {session_id} is not active");
         return Ok(());
     };
+    tracing::info!(
+        "stop_record: the webview stops recording {session_id} ({:?})",
+        recording.origin
+    );
     // Merging and normalizing shell out to ffmpeg, which must not block the async runtime.
     tauri::async_runtime::spawn_blocking(move || finish_recording(&app_handle, recording)).await?;
     Ok(())
@@ -296,38 +309,91 @@ pub fn forget_recovered(app_handle: AppHandle, path: String) -> Result<(), Comma
     Ok(recovery::forget(&recovered, Path::new(&path))?)
 }
 
-/// cpal's error callback for device `device` of a session. A device that stops delivering audio
-/// (AirPods unplugged mid-meeting, or switched to the call profile) keeps what it captured; the
-/// other devices go on recording, and once none is left the session ends and becomes a recording,
-/// with the failures as its warning.
+#[tauri::command]
+/// The record of the project in `projects` whose audio is the recording at `path`, if there is one.
+pub async fn project_of_recording(path: String, projects: String) -> Result<Option<String>, CommandError> {
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        crate::handoff::transfer::project_of(Path::new(&path), Path::new(&projects))
+    });
+    let found = found.await.map_err(eyre::Report::from)?;
+    Ok(found.map(|record| record.to_string_lossy().into_owned()))
+}
+
+/// cpal's error callback for device `device` of a session: a device that stops delivering audio
+/// (AirPods unplugged mid-meeting, or switched to the call profile).
 fn end_on_stream_error(app_handle: &AppHandle, session_id: &str, device: usize) -> impl FnMut(cpal::Error) + Send + 'static {
     let app_handle = app_handle.clone();
     let session_id = session_id.to_string();
     move |error| {
-        let app_handle = app_handle.clone();
-        let session_id = session_id.clone();
-        // Finishing joins the writer threads and runs ffmpeg, so it must not run on cpal's thread.
-        tauri::async_runtime::spawn_blocking(move || {
-            let warning = format!("A recording device stopped ({error}); what it captured until then was saved");
-            // A repeated error of the same device, or a racing stop_record, finds nothing to end.
-            if let Some(recording) = app_handle
-                .state::<RecordingState>()
-                .device_failed(&session_id, device, warning)
-            {
-                finish_recording(&app_handle, recording);
-            }
-        });
+        tracing::error!(
+            "recording {session_id}: device {device} stopped ({:?}): {error}",
+            error.kind()
+        );
+        let failure = FailedDevice {
+            device,
+            warning: format!("A recording device stopped ({error}); what it captured until then was saved"),
+            disconnected: true,
+        };
+        device_stopped(&app_handle, &session_id, failure);
     }
+}
+
+/// The error callback of the writer of device `device`: its audio can no longer be saved (the disk is
+/// full, or its folder is gone).
+fn end_on_write_error(app_handle: &AppHandle, session_id: &str, device: usize) -> impl FnOnce(&eyre::Report) + Send + 'static {
+    let app_handle = app_handle.clone();
+    let session_id = session_id.to_string();
+    move |error| {
+        tracing::error!("recording {session_id}: the audio of device {device} is no longer saved: {error:#}");
+        device_stopped(&app_handle, &session_id, write_failure(device, error));
+    }
+}
+
+fn write_failure(device: usize, error: &eyre::Report) -> FailedDevice {
+    FailedDevice {
+        device,
+        warning: format!("The audio of a recording device could not be saved ({error:#}); what was saved until then is kept"),
+        disconnected: false,
+    }
+}
+
+/// A device of a session stopped. It keeps what it captured; the other devices go on recording, which
+/// the UI is told at once, and once none is left the session ends and becomes a recording, with the
+/// failures as its warning.
+fn device_stopped(app_handle: &AppHandle, session_id: &str, failure: FailedDevice) {
+    let app_handle = app_handle.clone();
+    let session_id = session_id.to_string();
+    // Finishing joins the writer threads and runs ffmpeg, so it must not run on the thread that failed:
+    // cpal's, or a writer's own.
+    tauri::async_runtime::spawn_blocking(move || {
+        let message = failure.warning.clone();
+        match app_handle.state::<RecordingState>().device_failed(&session_id, failure) {
+            DeviceFailure::Known => {}
+            DeviceFailure::GoesOn(origin) => {
+                let payload = record_warning(&session_id, origin, &message);
+                app_handle
+                    .emit("record_warning", payload)
+                    .map_err(|e| eyre!("{e:?}"))
+                    .log_error();
+            }
+            DeviceFailure::Ended(recording) => finish_recording(&app_handle, *recording),
+        }
+    });
+}
+
+/// The `record_warning` event: a session that goes on lost one of its devices.
+fn record_warning(session_id: &str, origin: RecordingOrigin, message: &str) -> Value {
+    json!({ "sessionId": session_id, "origin": origin, "message": message })
 }
 
 /// What the writers left on disk once a session's streams stopped.
 struct ClosedCaptures {
-    /// Each WAV with the number of samples in it.
-    files: Vec<(PathBuf, u64)>,
+    /// The files of each device, in order.
+    devices: Vec<Capture>,
     /// Samples the audio callbacks dropped because a ring was full.
     dropped: u64,
-    /// Writers that failed; their file still holds the audio written until then.
-    failures: Vec<String>,
+    /// Devices whose writer failed, and why; their files still hold the audio written until then.
+    failures: Vec<FailedDevice>,
 }
 
 /// Stops the streams, then lets every writer drain what was captured and finalize its WAV.
@@ -340,33 +406,34 @@ fn close_captures(streams: Vec<StreamHandle>, writers: Vec<WriterHandle>, wav_pa
     drop(streams);
 
     let mut closed = ClosedCaptures {
-        files: Vec::new(),
+        devices: Vec::new(),
         dropped: 0,
         failures: Vec::new(),
     };
-    for (writer, path) in writers.into_iter().zip(wav_paths) {
-        let samples = match writer.finish() {
+    for (device, (writer, path)) in writers.into_iter().zip(wav_paths).enumerate() {
+        match writer.finish() {
             Ok(report) => {
                 closed.dropped += report.dropped;
-                report.samples
+                closed.devices.push(report.parts);
             }
             Err(error) => {
-                let message = format!("Saving {} failed: {error:#}", path.display());
-                tracing::error!("{message}");
-                closed.failures.push(message);
-                // The writer stopped at the error, so its header may not say how much audio the
-                // file holds: measure the file. One that cannot be measured is not known to be
-                // empty; it stays on disk for the next launch's scan instead of being deleted.
-                match repair_wav_header(&path) {
-                    Ok(bytes) => bytes / BYTES_PER_SAMPLE,
+                tracing::error!("saving {} failed: {error:#}", path.display());
+                closed.failures.push(write_failure(device, &error));
+                // The writer stopped at the error, so a header may not say how much audio its file
+                // holds: measure what is on disk. A file that cannot be measured is not known to be
+                // empty; it stays there for the next launch's scan instead of being deleted.
+                let parts = (2..).map(|part| recovery::part_path(&path, part));
+                let on_disk = std::iter::once(path.clone()).chain(parts).take_while(|part| part.is_file());
+                let measured = on_disk.filter_map(|part| match repair_wav_header(&part) {
+                    Ok(bytes) => Some((part, bytes / BYTES_PER_SAMPLE)),
                     Err(error) => {
-                        tracing::error!("leaving {} as it is: {error:#}", path.display());
-                        continue;
+                        tracing::error!("leaving {} as it is: {error:#}", part.display());
+                        None
                     }
-                }
+                });
+                closed.devices.push(measured.collect());
             }
-        };
-        closed.files.push((path, samples));
+        }
     }
     closed
 }
@@ -410,18 +477,40 @@ fn recording_event(
     )
 }
 
+/// Where a recording is put together, and where it goes once it is whole: the recovered folder, so
+/// that it is offered at every launch until the UI has made a project of it, whatever happens to the
+/// UI before that. The temp folder, which a later day's launch deletes, for a dictation, whose text is
+/// all that is kept, and when there is no recovered folder to be had.
+fn output_dirs(in_progress: PathBuf, origin: RecordingOrigin) -> (PathBuf, PathBuf) {
+    let recovered = recovery::recovered_dir(&in_progress);
+    if origin != RecordingOrigin::Dictation && std::fs::create_dir_all(&recovered).log_error().is_some() {
+        return (in_progress, recovered);
+    }
+    (get_vibe_temp_folder(), get_vibe_temp_folder())
+}
+
 /// Ends a session: saves its audio, merges and normalizes it, and tells the listeners. Blocks on
 /// the writers, ffmpeg and the live client's last finals, so it runs off the async runtime.
 fn finish_recording(app_handle: &AppHandle, recording: ActiveRecording) {
-    let (event, payload) = finished_event(recording, &get_vibe_temp_folder());
-    tracing::debug!("Emitting {event} event");
+    let (session_id, origin) = (recording.session_id.clone(), recording.origin);
+    tracing::info!("finishing recording {session_id} ({origin:?})");
+    let (work_dir, out_dir) = output_dirs(in_progress_dir(app_handle), origin);
+    let (event, payload) = finished_event(recording, &work_dir, &out_dir);
+    tracing::info!(
+        "recording {session_id} ({origin:?}) ends with {event}: path {}, {} live finals, live complete {}, warning {}, message {}",
+        payload["path"],
+        payload["liveSegments"].as_array().map_or(0, Vec::len),
+        payload["liveComplete"],
+        payload["warning"],
+        payload["message"],
+    );
     app_handle.emit(event, payload).map_err(|e| eyre!("{e:?}")).log_error();
     crate::meeting_prompt::recording_stopped(app_handle);
 }
 
-/// Closes a session's captures, collects its live finals, finalizes the captures into `out_dir`,
-/// then builds the event that tells the listeners.
-fn finished_event(recording: ActiveRecording, out_dir: &Path) -> (&'static str, Value) {
+/// Closes a session's captures, collects its live finals, finalizes the captures into `out_dir` by way
+/// of `work_dir`, then builds the event that tells the listeners.
+fn finished_event(recording: ActiveRecording, work_dir: &Path, out_dir: &Path) -> (&'static str, Value) {
     let ActiveRecording {
         session_id,
         origin,
@@ -439,12 +528,21 @@ fn finished_event(recording: ActiveRecording, out_dir: &Path) -> (&'static str, 
     // finals are awaited before the captures are finalized, which deletes them: until then they sit
     // in the in-progress folder, where a quit during the wait leaves them for the next launch.
     let live = live.map(LiveClient::stop).map(StoppingLive::finals);
-    let wav_paths = closed.files;
     // What cut a device or the recording short rides on it as a warning: the saved audio still
     // becomes a project.
-    let device_disconnected = !failed_devices.is_empty();
-    let device_warnings = failed_devices.into_iter().map(|(_, warning)| warning);
-    let mut warnings: Vec<String> = device_warnings.chain(closed.failures).collect();
+    let device_disconnected = failed_devices.iter().any(|failed| failed.disconnected);
+    // Closing a writer that failed finds the failure it already reported: said once.
+    let mut failures = closed.failures;
+    failures.retain(|failure| {
+        !failed_devices
+            .iter()
+            .any(|known| known.device == failure.device && !known.disconnected)
+    });
+    let mut warnings: Vec<String> = failed_devices
+        .into_iter()
+        .chain(failures)
+        .map(|failed| failed.warning)
+        .collect();
     if closed.dropped > 0 {
         let message = format!(
             "{} audio samples were dropped because the disk could not keep up",
@@ -459,13 +557,18 @@ fn finished_event(recording: ActiveRecording, out_dir: &Path) -> (&'static str, 
         .map(crate::cmd::files::sanitize_filename_stem)
         .filter(|name| !name.is_empty())
         .unwrap_or_else(get_local_time);
-    let output = finalize_captures(&wav_paths, out_dir, &recording_stem, &mut warnings);
+    let output = finalize_captures(&closed.devices, work_dir, out_dir, &recording_stem, &mut warnings)
+        .into_iter()
+        .next();
     if output.is_none() {
         tracing::error!("Recording stopped without any captured audio");
     }
     let (event, mut payload) = recording_event(&session_id, origin, output.as_deref(), warnings, device_disconnected, live);
     if event == "record_finish" {
-        let started_ms = started_at.duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+        let started_ms = started_at
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_millis() as u64)
+            .unwrap_or(0);
         payload["startedAt"] = json!(started_ms);
     }
     (event, payload)

@@ -70,10 +70,40 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
 			for (const directory of [...disk.directories]) if (directory === path || directory.startsWith(`${path}/`)) disk.directories.delete(directory)
 		}
 	},
-	readDir: async () => [],
+	readDir: async (folder: string) => {
+		const names = new Map<string, boolean>()
+		for (const path of [...disk.files.keys(), ...disk.directories]) {
+			if (!path.startsWith(`${folder}/`)) continue
+			const [name, ...deeper] = path.slice(folder.length + 1).split('/')
+			names.set(name, names.get(name) || deeper.length > 0 || disk.directories.has(path))
+		}
+		return [...names].map(([name, isDirectory]) => ({ name, isDirectory, isFile: !isDirectory, isSymlink: false }))
+	},
 }))
 
-import { deleteProjectAudio, readTranscript, renameTranscript, resolveProjectAudio, saveTranscript, updateTranscriptSummary } from './transcripts-store'
+import { deleteFromTrash, listTrash, moveToTrash, restoreFromTrash, TRASH_TTL_MS } from './trash'
+import {
+	deleteProjectAudio,
+	deleteAllTranscripts,
+	deleteTranscript,
+	firstPath,
+	listTranscripts,
+	playedPath,
+	readTranscript,
+	renameEntry,
+	renameTranscript,
+	resolveProjectAudio,
+	saveTranscript,
+	TRANSCRIPT_DELETED_EVENT,
+	updateTranscription,
+	updateTranscriptSegments,
+	updateTranscriptSpeakerNames,
+	updateTranscriptSummary,
+	updateTranscriptThread,
+} from './transcripts-store'
+
+// The store announces changes on window; this suite runs in node.
+vi.stubGlobal('window', new EventTarget())
 
 const createdAt = new Date(2026, 7, 26, 10, 20, 30)
 const segments = [{ start: 0, stop: 100, text: 'Hello' }]
@@ -248,6 +278,80 @@ describe('project media ownership', () => {
 	})
 })
 
+describe('the processed copy of the audio', () => {
+	const project = '/media/projects/Record-meeting-20260826-102030'
+	const files = () => [...disk.files.keys()].filter((path) => path.startsWith('/')).sort()
+
+	async function save(processedPath?: string, name = 'Record-meeting') {
+		disk.files.set('/temp/meeting.wav', 'as recorded')
+		if (processedPath) disk.files.set(processedPath, 'processed')
+		return (await saveTranscript({
+			name,
+			sourcePath: '/temp/meeting.wav',
+			projectsPath: '/media/projects',
+			moveSourceMedia: true,
+			createdAt,
+			segments,
+			processedPath,
+		}))!
+	}
+
+	it('is saved beside the recording and is the one that is played', async () => {
+		const saved = await save('/temp/processed-1.wav')
+		const record = (await readTranscript(saved.recordPath))!
+		const played = playedPath({ path: saved.mediaPath, savedPath: saved.recordPath, processedFile: record.processedAudioFile })
+
+		expect(saved.processedFile).toBe(record.processedAudioFile)
+		expect(disk.files.get(played)).toBe('processed')
+		expect(disk.files.get(saved.mediaPath)).toBe('as recorded')
+		expect(files()).toEqual([saved.mediaPath, played, saved.recordPath].sort())
+	})
+
+	it('follows the project when it is renamed', async () => {
+		// The store remembers renames for the session, so the other tests' project keeps its name.
+		const saved = await save('/temp/processed-1.wav', 'Record-renamed')
+		const renamed = (await renameTranscript(saved.recordPath, 'Budget'))!
+
+		expect(disk.files.get(playedPath({ path: renamed.mediaPath!, savedPath: renamed.path, processedFile: saved.processedFile }))).toBe('processed')
+	})
+
+	it('is replaced by the next transcription, and goes when that one had none', async () => {
+		const saved = await save('/temp/processed-1.wav')
+		const fresh = [{ start: 0, stop: 50, text: 'Again' }]
+		disk.files.set('/temp/processed-2.wav', 'processed again')
+
+		const second = (await updateTranscription(saved.recordPath, fresh, '/temp/processed-2.wav'))!
+		expect(await readTranscript(saved.recordPath)).toMatchObject({ segments: fresh, processedAudioFile: second.processedFile })
+		expect(disk.files.get(`${project}/${second.processedFile}`)).toBe('processed again')
+		expect(files()).toHaveLength(3)
+
+		expect(await updateTranscription(saved.recordPath, fresh)).toEqual({ processedFile: undefined })
+		expect(files()).toEqual([saved.mediaPath, saved.recordPath].sort())
+	})
+
+	it('that cannot be copied costs the project nothing', async () => {
+		const saved = await save()
+
+		expect(await updateTranscription(saved.recordPath, segments, '/temp/gone.wav')).toEqual({ processedFile: undefined })
+		expect((await readTranscript(saved.recordPath))?.segments).toEqual(segments)
+	})
+
+	it('goes with the recording when only the audio is deleted', async () => {
+		const saved = await save('/temp/processed-1.wav')
+
+		expect(await deleteProjectAudio(saved.recordPath)).toBe(true)
+		expect(files()).toEqual([saved.recordPath])
+		expect((await readTranscript(saved.recordPath))?.processedAudioFile).toBeUndefined()
+	})
+
+	it('is not looked for outside the project', () => {
+		expect(playedPath({ path: 'C:\\a\\audio.wav', savedPath: 'C:\\p\\transcript.vibe.json', processedFile: 'processed-1.wav' })).toBe(
+			'C:\\p\\processed-1.wav',
+		)
+		expect(playedPath({ path: '/a/talk.mp3', processedFile: undefined })).toBe('/a/talk.mp3')
+	})
+})
+
 describe('deleteProjectAudio', () => {
 	it('deletes a recording and keeps its transcript and summary', async () => {
 		disk.files.set('/temp/meeting.wav', new Uint8Array([1, 2, 3]))
@@ -282,5 +386,171 @@ describe('deleteProjectAudio', () => {
 		expect(disk.files.has(saved!.mediaPath)).toBe(false)
 		expect(disk.files.has('/user/interview.m4a')).toBe(true)
 		expect((await readTranscript(saved!.recordPath))?.sourcePath).toBe('/user/interview.m4a')
+	})
+})
+
+describe('trash', () => {
+	it('says which project left, whether one was deleted or all of them', async () => {
+		const save = (name: string) => saveTranscript({ name, sourcePath: '', projectsPath: '/media/projects', createdAt, segments })
+		const [one, two] = [await save('One'), await save('Two')]
+		const left: string[] = []
+		const listen = (event: Event) => left.push((event as CustomEvent<string>).detail)
+		window.addEventListener(TRANSCRIPT_DELETED_EVENT, listen)
+
+		await deleteTranscript(one!.recordPath)
+		await deleteAllTranscripts('/media/projects')
+		window.removeEventListener(TRANSCRIPT_DELETED_EVENT, listen)
+
+		expect(left).toEqual([one!.recordPath, two!.recordPath])
+	})
+
+	const root = '/media/projects'
+	const deletedAt = new Date(2026, 7, 27, 9, 0, 0).getTime()
+
+	async function saveProject(name = 'Meeting') {
+		disk.files.set('/user/meeting.wav', new Uint8Array([1]))
+		const saved = await saveTranscript({ name, sourcePath: '/user/meeting.wav', projectsPath: root, createdAt, segments })
+		return saved!.recordPath
+	}
+
+	it('moves a deleted project out of Recents and into the trash', async () => {
+		const recordPath = await saveProject()
+
+		expect(await deleteTranscript(recordPath)).toBe(true)
+
+		expect(await listTranscripts(root)).toEqual([])
+		const [entry, ...rest] = await listTrash(root)
+		expect(rest).toEqual([])
+		expect(entry.name).toBe('Meeting')
+		expect(entry.createdAt).toEqual(createdAt)
+		expect(disk.files.has(`${entry.path}/audio.wav`)).toBe(true)
+	})
+
+	it('restores a project to the path it had', async () => {
+		const recordPath = await saveProject()
+		await moveToTrash(recordPath, root, deletedAt)
+		const [entry] = await listTrash(root, deletedAt)
+
+		expect(await restoreFromTrash(entry.path, root)).toBe(true)
+
+		expect((await listTranscripts(root)).map((recent) => recent.path)).toEqual([recordPath])
+		expect(await readTranscript(recordPath)).not.toBeNull()
+		expect(await listTrash(root, deletedAt)).toEqual([])
+	})
+
+	it('trashes and restores a legacy flat save', async () => {
+		const legacy = `${root}/Old-20260826-102030.vibe.json`
+		disk.directories.add(root)
+		disk.files.set(legacy, JSON.stringify({ name: 'Old', segments }))
+
+		expect(await moveToTrash(legacy, root, deletedAt)).toBe(true)
+		const [entry] = await listTrash(root, deletedAt)
+		expect(entry.name).toBe('Old')
+		expect(await listTranscripts(root)).toEqual([])
+
+		expect(await restoreFromTrash(entry.path, root)).toBe(true)
+		expect(disk.files.has(legacy)).toBe(true)
+	})
+
+	it('refuses to restore over a project that took the name', async () => {
+		const recordPath = await saveProject()
+		await moveToTrash(recordPath, root, deletedAt)
+		await saveProject()
+		const [entry] = await listTrash(root, deletedAt)
+
+		expect(await restoreFromTrash(entry.path, root)).toBe(false)
+		expect(await listTrash(root, deletedAt)).toHaveLength(1)
+	})
+
+	it('keeps a deletion for 24 hours and purges it after', async () => {
+		await moveToTrash(await saveProject(), root, deletedAt)
+
+		expect(await listTrash(root, deletedAt + TRASH_TTL_MS - 1)).toHaveLength(1)
+		expect(await listTrash(root, deletedAt + TRASH_TTL_MS)).toEqual([])
+		expect([...disk.files.keys()].some((path) => path.includes('/Trash/'))).toBe(false)
+	})
+
+	it('deletes one entry now', async () => {
+		await moveToTrash(await saveProject(), root, deletedAt)
+		const [entry] = await listTrash(root, deletedAt)
+
+		expect(await deleteFromTrash(entry.path)).toBe(true)
+		expect(await listTrash(root, deletedAt)).toEqual([])
+	})
+})
+
+describe('renameEntry', () => {
+	it('renames an open project through its job so the job keeps the new path', async () => {
+		const renameJob = vi.fn(async () => true)
+		const queue = { jobs: [{ id: 'job-1', savedPath: '/media/projects/A-20260826-102030/transcript.vibe.json' }], renameJob }
+
+		expect(await renameEntry(queue, '/media/projects/A-20260826-102030/transcript.vibe.json', 'B')).toBe(true)
+		expect(renameJob).toHaveBeenCalledWith('job-1', 'B')
+	})
+
+	it('renames a project nobody has open in the store', async () => {
+		disk.files.set('/user/meeting.wav', new Uint8Array([1]))
+		const saved = await saveTranscript({ name: 'A', sourcePath: '/user/meeting.wav', projectsPath: '/media/projects', createdAt, segments })
+		const renameJob = vi.fn(async () => true)
+
+		expect(await renameEntry({ jobs: [], renameJob }, saved!.recordPath, 'B')).toBe(true)
+		expect(renameJob).not.toHaveBeenCalled()
+		expect(disk.files.has('/media/projects/B-20260826-102030/transcript.vibe.json')).toBe(true)
+	})
+})
+
+describe('several changes to one project at once', () => {
+	/** A saved project's record path. */
+	async function project() {
+		disk.directories.add('/documents/DIBE')
+		disk.files.set('/temp/talk.wav', new Uint8Array([1]))
+		const saved = await saveTranscript({ name: 'Talk', sourcePath: '/temp/talk.wav', segments, createdAt })
+		return saved!.recordPath
+	}
+
+	it('keeps them all: each one rewrites the whole file', async () => {
+		const path = await project()
+		const edited = [{ start: 0, stop: 100, text: 'Hello there' }]
+
+		await Promise.all([
+			updateTranscriptSegments(path, edited),
+			updateTranscriptSummary(path, 'A summary'),
+			updateTranscriptSpeakerNames(path, { 0: 'Dana' }),
+			updateTranscriptThread(path, [{ question: 'Who?', answer: 'Dana' }]),
+		])
+
+		expect(await readTranscript(path)).toMatchObject({
+			segments: edited,
+			summary: 'A summary',
+			speakerNames: { 0: 'Dana' },
+			thread: [{ question: 'Who?', answer: 'Dana' }],
+		})
+	})
+
+	it('changes the summary that is stored now, not the one the caller saw', async () => {
+		const path = await project()
+		await updateTranscriptSummary(path, 'Newer')
+
+		await updateTranscriptSummary(path, (current) => `${current}\n+ chart`)
+
+		expect((await readTranscript(path))?.summary).toBe('Newer\n+ chart')
+	})
+
+	it('finds the project after a rename moved its folder', async () => {
+		const path = await project()
+		const first = await renameTranscript(path, 'Cardiology')
+		const second = await renameTranscript(first!.path, 'Heart')
+
+		expect(await updateTranscriptSummary(path, 'Written under the first name')).toBe(true)
+		expect((await readTranscript(second!.path))?.summary).toBe('Written under the first name')
+
+		// What runs under the first path is still recognised under the last one.
+		expect(firstPath(second!.path)).toBe(path)
+
+		// Renamed back: the old path is the real one again.
+		const back = await renameTranscript(second!.path, 'Talk')
+		expect(back!.path).toBe(path)
+		expect(await updateTranscriptSummary(second!.path, 'Still found')).toBe(true)
+		expect((await readTranscript(path))?.summary).toBe('Still found')
 	})
 })

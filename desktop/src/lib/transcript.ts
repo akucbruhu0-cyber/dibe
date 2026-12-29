@@ -7,6 +7,8 @@ export interface Transcript {
 	processing_time?: Duration
 	segments: Segment[]
 	word_segments?: Segment[]
+	/** The processed copy of the audio the segments were heard in, when `keep_processed` asked for it. */
+	processed_path?: string
 }
 
 export interface Segment {

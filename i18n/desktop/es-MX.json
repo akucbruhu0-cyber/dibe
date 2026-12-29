@@ -468,8 +468,6 @@
 	"savedProjects": "Proyectos guardados",
 	"deleteAllProjects": "Eliminar todos los proyectos",
 	"deleteAllProjectsInfo": "Elimina {count} proyecto(s) guardado(s) de la carpeta de proyectos.",
-	"deleteAllProjectsBody": "¿Eliminar los {count} proyecto(s) guardado(s)? Se eliminarán sus transcripciones y copias del audio. Esta acción no se puede deshacer.",
-	"deleteAllProjectsDone": "Se eliminaron {count} proyecto(s)",
 	"deleteAllProjectsFailed": "No se pudieron eliminar {count} proyecto(s)",
 	"noProjectsYet": "Todavía no hay nada guardado",
 	"resizeSidebar": "Cambiar el tamaño de la barra lateral",

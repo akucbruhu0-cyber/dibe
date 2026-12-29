@@ -4,6 +4,7 @@ package app.dibe.android.ui.transcript
 
 import app.dibe.android.ui.components.bottomFade
 import android.text.format.DateUtils
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -41,9 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -58,7 +57,7 @@ import app.dibe.android.ui.components.ClockFamily
 import app.dibe.android.ui.components.LocalReducedMotion
 import app.dibe.android.ui.components.formatClock
 import app.dibe.android.ui.theme.DibeTheme
-import app.dibe.android.ui.theme.Light
+import app.dibe.android.ui.theme.LocalDibeColors
 import java.time.Instant
 
 /**
@@ -76,7 +75,7 @@ internal fun TranscriptBody(
     onTap: (Int) -> Unit,
     onEdit: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    /** Offered on an empty transcript that has audio (a recovered recording). */
+    /** Offered with [missingText] when no model has transcribed the audio to its end. */
     onTranscribe: (() -> Unit)? = null,
     /** 0..100 while that transcription runs. */
     transcribing: Int? = null,
@@ -91,15 +90,15 @@ internal fun TranscriptBody(
             if (now.playing || now.positionMs > 0) activeSegment(segments, now.positionMs / 10) else -1
         }
     }
-    val bySegment = remember(matches) { matches.withIndex().groupBy { it.value.segment } }
+    val findColors = LocalDibeColors.current
+    val highlights = remember(matches, currentMatch, findColors) { FindHighlights(matches, currentMatch, findColors) }
     val colors = MaterialTheme.colorScheme
-    val matchStyle = SpanStyle(background = colors.tertiary.copy(alpha = 0.32f))
-    val currentStyle = SpanStyle(background = colors.tertiary, color = Light.Foreground)
     val tapLabel = stringResource(if (player != null) R.string.transcript_play_from_here else R.string.transcript_edit_line)
     val editLabel = stringResource(R.string.transcript_edit_line)
 
     LaunchedEffect(active) {
-        if (active < 0 || playerState?.value?.playing != true || listState.isScrollInProgress) return@LaunchedEffect
+        // A match on screen is what is being read: playback does not pull away from it.
+        if (matches.isNotEmpty() || active < 0 || playerState?.value?.playing != true || listState.isScrollInProgress) return@LaunchedEffect
         val index = active + 1
         val layout = listState.layoutInfo
         val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
@@ -114,30 +113,18 @@ internal fun TranscriptBody(
                 state = listState,
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 80.dp),
             ) {
-                item(key = "meta", contentType = "meta") { MetaLine(record, audioMs = playerState?.value?.durationMs?.takeIf { it > 0 }) }
-                if (segments.isEmpty()) {
-                    item(key = "empty") {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                stringResource(if (onTranscribe != null) R.string.transcript_untranscribed else R.string.transcript_empty),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.onSurfaceVariant,
-                            )
-                            when {
-                                transcribing != null -> LinearProgressIndicator(
-                                    progress = { transcribing / 100f },
-                                    Modifier.fillMaxWidth(),
-                                )
-                                onTranscribe != null -> Button(onTranscribe) { Text(stringResource(R.string.transcript_transcribe_now)) }
-                            }
-                        }
+                // One item, so a line's place in the list stays its index + 1.
+                item(key = "meta", contentType = "meta") {
+                    Column {
+                        MetaLine(record, audioMs = playerState?.value?.durationMs?.takeIf { it > 0 })
+                        missingText(record)?.let { MissingText(it, onTranscribe, transcribing) }
                     }
                 }
                 itemsIndexed(segments, key = { index, _ -> index }, contentType = { _, _ -> "segment" }) { index, segment ->
                     SegmentRow(
                         segment = segment,
                         speaker = segment.speaker?.let { speakerName(it, speakerLabel, record.speakerNames) },
-                        text = highlighted(segment.text.trim(), bySegment[index], currentMatch, matchStyle, currentStyle),
+                        text = highlights.mark(AnnotatedString(segment.text.trim()), index),
                         active = index == active,
                         tapLabel = tapLabel,
                         editLabel = editLabel,
@@ -150,17 +137,14 @@ internal fun TranscriptBody(
     }
 }
 
-private fun highlighted(
-    text: String,
-    matches: List<IndexedValue<Match>>?,
-    current: Int,
-    match: SpanStyle,
-    currentMatch: SpanStyle,
-): AnnotatedString {
-    if (matches.isNullOrEmpty()) return AnnotatedString(text)
-    return buildAnnotatedString {
-        append(text)
-        matches.forEach { (index, found) -> addStyle(if (index == current) currentMatch else match, found.start, found.end) }
+@Composable
+private fun MissingText(@StringRes text: Int, onTranscribe: (() -> Unit)?, transcribing: Int?) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(text), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when {
+            transcribing != null -> LinearProgressIndicator(progress = { transcribing / 100f }, Modifier.fillMaxWidth())
+            onTranscribe != null -> Button(onTranscribe) { Text(stringResource(R.string.transcript_transcribe_now)) }
+        }
     }
 }
 

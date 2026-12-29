@@ -28,16 +28,25 @@ export interface ModelDownload extends ModelIntegrity {
 	url: string
 }
 
-// TODO: fill in `size` and `sha256` for every entry below from the real published artifacts
-// (`curl -sI <url>` for the length, `shasum -a 256 <file>` for the hash). They are deliberately
-// left unset rather than guessed: a wrong value would reject a perfectly good download.
+/** Hugging Face publishes each file's SHA-256 as its `X-Linked-Etag`; both turbo mirrors serve the same bytes. */
+const TURBO: ModelIntegrity = { size: 1_624_555_275, sha256: '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69' }
+
+// ponytail: the GitHub copy is checked by size only; GitHub publishes no hash, and a guessed one
+// would reject a good download. Add it once someone hashes that exact asset.
 export const modelUrls: Record<'default' | 'hebrew', ModelDownload[]> = {
 	default: [
-		{ url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin' },
-		{ url: 'https://huggingface.co/vibe-app/whisper-large-v3-turbo-gguf/resolve/main/ggml-large-v3-turbo.bin' }, // Hugging Face fallback
-		{ url: 'https://github.com/thewh1teagle/vibe/releases/download/model-files-v1.0/ggml-large-v3-turbo.bin' }, // GitHub fallback
+		{ url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin', ...TURBO },
+		{ url: 'https://huggingface.co/vibe-app/whisper-large-v3-turbo-gguf/resolve/main/ggml-large-v3-turbo.bin', ...TURBO }, // Hugging Face fallback
+		{ url: 'https://github.com/thewh1teagle/vibe/releases/download/model-files-v1.0/ggml-large-v3-turbo.bin', size: TURBO.size }, // GitHub fallback
 	],
-	hebrew: [{ url: 'https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml/resolve/main/ggml-model.bin' }],
+	// Checked against a local download too.
+	hebrew: [
+		{
+			url: 'https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ggml/resolve/main/ggml-model.bin',
+			size: 1_624_555_275,
+			sha256: 'c8090411113357097bfafc2b8e228ec1639fa7f5fe4ecb5d054ac0ccef8641b1',
+		},
+	],
 }
 
 export const embeddingModelFilename = 'wespeaker_en_voxceleb_CAM++.onnx'

@@ -180,6 +180,8 @@ pub struct HandoffCompletion {
     /// The language actually used, or `None` for auto-detect.
     pub language: Option<String>,
     pub model_path: Option<String>,
+    /// The processed copy the segments were heard in, now the frontend's to keep.
+    pub processed_path: Option<String>,
 }
 
 /// Payload of the `handoff_activity` Tauri event emitted to the main window.
@@ -203,6 +205,8 @@ pub struct HandoffActivity {
     pub language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processed_path: Option<String>,
 }
 
 impl HandoffActivity {
@@ -215,6 +219,7 @@ impl HandoffActivity {
             segments: None,
             language: None,
             model_path: None,
+            processed_path: None,
         }
     }
 
@@ -227,6 +232,7 @@ impl HandoffActivity {
             segments: Some(completion.segments),
             language: completion.language,
             model_path: completion.model_path,
+            processed_path: completion.processed_path,
         }
     }
 }
@@ -379,6 +385,7 @@ mod tests {
             }],
             language: Some("he".to_string()),
             model_path: Some("/models/ggml-medium.bin".to_string()),
+            processed_path: Some("/tmp/processed-1.wav".to_string()),
         }))
         .unwrap();
         assert_eq!(parsed["state"], "done");
@@ -387,6 +394,7 @@ mod tests {
         assert_eq!(parsed["savedPath"], "/Users/me/Documents/Vibe/phone-2026-08-22-14-30-05.m4a");
         assert_eq!(parsed["language"], "he");
         assert_eq!(parsed["modelPath"], "/models/ggml-medium.bin");
+        assert_eq!(parsed["processedPath"], "/tmp/processed-1.wav");
         assert_eq!(parsed["segments"][0]["start"], 120);
         assert_eq!(parsed["segments"][0]["stop"], 350);
         assert_eq!(parsed["segments"][0]["text"], "hello there");
@@ -396,7 +404,7 @@ mod tests {
     fn non_done_activity_carries_no_transcript_fields() {
         let receiving: serde_json::Value = serde_json::to_value(HandoffActivity::new("receiving", None)).unwrap();
         assert_eq!(receiving["state"], "receiving");
-        for absent in ["savedPath", "name", "segments", "language", "modelPath"] {
+        for absent in ["savedPath", "name", "segments", "language", "modelPath", "processedPath"] {
             assert!(receiving.get(absent).is_none(), "{absent} should be omitted");
         }
     }
@@ -409,6 +417,7 @@ mod tests {
             segments: Vec::new(),
             language: None,
             model_path: None,
+            processed_path: None,
         }))
         .unwrap();
         assert!(parsed.get("language").is_none());

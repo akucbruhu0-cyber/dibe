@@ -1,8 +1,10 @@
+import { AttachmentRow } from '~/components/attachment-row'
 import { listen } from '@tauri-apps/api/event'
 import { AnimatePresence, motion } from 'framer-motion'
 import { FolderOpen, Link2, Mic, Pause, Play, Plus, Square, Upload, X } from 'lucide-react'
 import { siFacebook, siInstagram, siTiktok, siX, siYoutube } from 'simple-icons'
 import { useEffect, useRef, useState } from 'react'
+import { processesAudio } from '~/lib/audio-processing'
 import { m } from '~/paraglide/messages.js'
 import AudioDeviceInput from '~/components/audio-device-input'
 import { Button } from '~/components/ui/button'
@@ -73,7 +75,7 @@ function LevelMeter() {
 			{BAR_WEIGHTS.map((weight, index) => (
 				<span
 					key={index}
-					className="w-[2px] rounded-full bg-foreground transition-[height] duration-75 ease-out"
+					className="w-[3px] rounded-full bg-primary-strong transition-[height] duration-75 ease-out"
 					style={{ height: silent ? BAR_MIN_HEIGHT : BAR_MIN_HEIGHT + level * weight * (BAR_MAX_HEIGHT - BAR_MIN_HEIGHT) }}
 				/>
 			))}
@@ -104,7 +106,7 @@ function Segment({ active, label, onClick, children }: { active?: boolean; label
 }
 
 function RecordPanel() {
-	const { recording, recordElapsed, recordPaused, toggleRecordPause, preference, live } = useSession()
+	const { recording, recordElapsed, recordPaused, toggleRecordPause, preference, live, summaries } = useSession()
 
 	useEffect(() => {
 		// The recording hook loads audio devices for this tab only.
@@ -113,12 +115,15 @@ function RecordPanel() {
 
 	if (recording.isRecording) {
 		return (
-			<div className="flex min-h-0 flex-1 flex-col items-center gap-4 py-2.5">
-				<div className={cn('flex items-center gap-3', recordPaused && 'opacity-50')}>
+			<div className="flex min-h-0 flex-1 flex-col gap-4 py-2.5">
+				{/* Held to both edges: the running clock at the start, the live sound at the end. */}
+				<div className={cn('flex w-full items-center justify-between gap-3 px-1', recordPaused && 'opacity-50')}>
+					<span className={cn('font-mono text-2xl tabular-nums', !recordPaused && 'text-live')}>{formatElapsed(recordElapsed)}</span>
 					<LevelMeter />
-					<span className="font-mono text-2xl tracking-tight tabular-nums">{formatElapsed(recordElapsed)}</span>
 				</div>
 				<LiveTranscript live={live} paused={recordPaused} />
+				{/* The lesson's slides can be added while it runs: they wait, then move into its project. */}
+				{summaries.enabled && <AttachmentRow platform={preference.ai.connection.platform} className="shrink-0" />}
 				<div className="flex w-full shrink-0 gap-2">
 					<Button
 						variant="outline"
@@ -128,13 +133,11 @@ function RecordPanel() {
 						{recordPaused ? <Play className="h-3.5 w-3.5 fill-current" /> : <Pause className="h-3.5 w-3.5 fill-current" />}
 						{recordPaused ? m.resumeRecording() : m.pauseRecording()}
 					</Button>
-					{/* The one live control on screen carries the glow. */}
-					<div className="glow flex flex-1 rounded-full">
-						<Button variant="dark" onClick={() => recording.stopRecord()} disabled={recording.isFinishing} className="h-10 flex-1 disabled:opacity-60">
-							{recording.isFinishing ? <Spinner className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 fill-current" />}
-							{recording.isFinishing ? m.finishingRecording() : m.stopRecording()}
-						</Button>
-					</div>
+					{/* Pressed, the record button is red: it is the recording. */}
+					<Button variant="live" onClick={() => recording.stopRecord()} disabled={recording.isFinishing} className="h-10 flex-1 disabled:opacity-60">
+						{recording.isFinishing ? <Spinner className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 fill-current" />}
+						{recording.isFinishing ? m.finishingRecording() : m.stopRecording()}
+					</Button>
 				</div>
 			</div>
 		)
@@ -152,16 +155,25 @@ function RecordPanel() {
 				<AudioDeviceInput type="input" devices={recording.devices} device={recording.inputDevice} setDevice={recording.setInputDevice} />
 				<AudioDeviceInput type="output" devices={recording.devices} device={recording.outputDevice} setDevice={recording.setOutputDevice} />
 			</div>
-			<div className="glow rounded-full">
-				<Button
-					variant="dark"
-					onClick={() => recording.startRecord()}
-					disabled={!preference.modelPath || (!recording.inputDevice && !recording.outputDevice)}
-					className="h-10 w-full disabled:opacity-40">
-					<Mic className="h-4 w-4" />
-					{m.startRecord()}
-				</Button>
-			</div>
+			{/* Said before the recording, not after it: by then the wait can no longer be avoided. */}
+			{processesAudio(preference.ffmpegOptions) && (
+				<p role="status" className="flex items-center gap-2.5 text-[13px] text-foreground">
+					<span aria-hidden className="relative flex h-2.5 w-2.5 shrink-0">
+						<span className="absolute inset-0 rounded-full bg-amber-500 opacity-60 motion-safe:animate-ping" />
+						<span className="relative h-2.5 w-2.5 rounded-full bg-amber-500" />
+					</span>
+					{m.audioProcessingWarning()}
+				</p>
+			)}
+			{/* Quiet until pressed: forest, filled, no glow. Nothing is working yet. */}
+			<Button
+				variant="dark"
+				onClick={() => recording.startRecord()}
+				disabled={!preference.modelPath || (!recording.inputDevice && !recording.outputDevice)}
+				className="h-10 w-full disabled:opacity-40">
+				<Mic className="h-4 w-4" />
+				{m.startRecord()}
+			</Button>
 		</div>
 	)
 }
@@ -382,7 +394,7 @@ export default function IdleHero() {
 							exit={{ opacity: 0, y: -6 }}
 							transition={{ duration: 0.18, ease: 'easeOut' }}
 							className={cn(
-								'group relative cursor-pointer overflow-hidden rounded-[1.25rem] border-2 border-dashed transition-colors duration-150',
+								'group relative cursor-pointer overflow-hidden rounded-[22px] border-2 border-dashed transition-colors duration-150',
 								dragging ? 'border-foreground/40' : 'border-border bg-muted/30 hover:border-foreground/25 hover:bg-muted/50',
 							)}>
 							{/* The aurora is drag feedback only — at rest the zone stays a quiet surface. */}
@@ -412,7 +424,7 @@ export default function IdleHero() {
 							transition={{ duration: 0.18, ease: 'easeOut' }}
 							// Same footprint as the drop zone so the composition stays anchored.
 							className={cn(
-								'flex min-h-[220px] w-full flex-col justify-center rounded-[1.25rem] border border-border bg-muted/30 px-7',
+								'flex min-h-[220px] w-full flex-col justify-center rounded-[22px] border border-border bg-muted/30 px-7',
 								recording.isRecording && 'min-h-0 flex-1 py-4',
 							)}>
 							{panel === 'record' ? <RecordPanel /> : <LinkPanel />}

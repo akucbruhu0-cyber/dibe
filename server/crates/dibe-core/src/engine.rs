@@ -84,17 +84,7 @@ impl Engine {
                     .transcribe(&mut vad.as_mut().unwrap().1, samples, language)
                     .context("Nemotron inference failed")?;
                 Ok(TranscribeResult {
-                    segments: result
-                        .segments
-                        .into_iter()
-                        .filter(|segment| !segment.text.is_empty())
-                        .map(|segment| Segment {
-                            start: segment.tokens.first().map_or(0, |token| token.frame as i64 * 8),
-                            end: segment.tokens.last().map_or(0, |token| (token.frame as i64 + 1) * 8),
-                            text: segment.text,
-                            no_speech_prob: 0.0,
-                        })
-                        .collect(),
+                    segments: result.segments.iter().filter_map(nemotron_segment).collect(),
                 })
             }
             Self::Parakeet { model, vad } => {
@@ -109,7 +99,11 @@ impl Engine {
                     .transcribe(vad, samples, language)
                     .context("Parakeet inference failed")?;
                 Ok(TranscribeResult {
-                    segments: result.segments.iter().filter_map(parakeet_segment).collect(),
+                    segments: result
+                        .segments
+                        .iter()
+                        .flat_map(|sentence| parakeet_segments(sentence, model.tokenizer(), options.word_timestamps))
+                        .collect(),
                 })
             }
         }
@@ -185,6 +179,8 @@ impl Engine {
                     mut on_segment,
                     mut should_abort,
                 } = callbacks;
+                let words = options.word_timestamps;
+                let tokenizer = model.tokenizer();
                 let result = model
                     .transcribe_with(
                         vad,
@@ -192,8 +188,10 @@ impl Engine {
                         language,
                         || should_abort.as_mut().is_some_and(|callback| callback()),
                         |transcription| {
-                            if let (Some(callback), Some(segment)) = (on_segment.as_mut(), parakeet_segment(transcription)) {
-                                callback(segment);
+                            if let Some(callback) = on_segment.as_mut() {
+                                parakeet_segments(transcription, tokenizer, words)
+                                    .into_iter()
+                                    .for_each(callback);
                             }
                         },
                         |progress| {
@@ -204,7 +202,11 @@ impl Engine {
                     )
                     .context("Parakeet inference failed")?;
                 Ok(TranscribeResult {
-                    segments: result.segments.iter().filter_map(parakeet_segment).collect(),
+                    segments: result
+                        .segments
+                        .iter()
+                        .flat_map(|sentence| parakeet_segments(sentence, tokenizer, words))
+                        .collect(),
                 })
             }
         }
@@ -309,11 +311,17 @@ fn is_gguf(path: &str) -> bool {
     std::fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut magic).is_ok()) && &magic == b"GGUF"
 }
 
+/// Whisper's convention, a space before each segment's text: `TranscribeResult::text()` joins them as
+/// they are, and the GGUF engines decode theirs trimmed.
+fn spaced(text: &str) -> String {
+    format!(" {text}")
+}
+
 fn nemotron_segment(transcription: &nemotron_rs::Transcription) -> Option<Segment> {
     (!transcription.text.is_empty()).then(|| Segment {
         start: transcription.tokens.first().map_or(0, |token| token.frame as i64 * 8),
         end: transcription.tokens.last().map_or(0, |token| (token.frame as i64 + 1) * 8),
-        text: transcription.text.clone(),
+        text: spaced(&transcription.text),
         no_speech_prob: 0.0,
     })
 }
@@ -336,6 +344,18 @@ fn parakeet_vad<'a>(cached: &'a mut Option<(String, vad_rs::Vad)>, path: Option<
     Ok(&mut cached.as_mut().expect("VAD initialized").1)
 }
 
+/// A sentence as the engine reports it: whole, or one segment per word.
+fn parakeet_segments(sentence: &parakeet_rs::Transcription, tokenizer: &parakeet_rs::Tokenizer, words: bool) -> Vec<Segment> {
+    if words {
+        parakeet_rs::split_words(&sentence.tokens, tokenizer)
+            .iter()
+            .filter_map(parakeet_segment)
+            .collect()
+    } else {
+        parakeet_segment(sentence).into_iter().collect()
+    }
+}
+
 fn parakeet_segment(transcription: &parakeet_rs::Transcription) -> Option<Segment> {
     (!transcription.text.is_empty()).then(|| Segment {
         start: transcription.tokens.first().map_or(0, |token| token.frame as i64 * 8),
@@ -343,7 +363,34 @@ fn parakeet_segment(transcription: &parakeet_rs::Transcription) -> Option<Segmen
             .tokens
             .last()
             .map_or(0, |token| (token.frame + token.duration_frames.max(1)) as i64 * 8),
-        text: transcription.text.clone(),
+        text: spaced(&transcription.text),
         no_speech_prob: 0.0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sentences_do_not_run_together_in_the_text() {
+        // As both GGUF engines decode them: trimmed.
+        let sentences = ["שלום לכולם.", "מתחילים."];
+        let parakeet = sentences.map(|text| {
+            parakeet_segment(&parakeet_rs::Transcription {
+                text: text.into(),
+                tokens: Vec::new(),
+            })
+        });
+        let nemotron = sentences.map(|text| {
+            nemotron_segment(&nemotron_rs::Transcription {
+                text: text.into(),
+                tokens: Vec::new(),
+            })
+        });
+        for segments in [parakeet, nemotron] {
+            let segments = segments.into_iter().flatten().collect();
+            assert_eq!(TranscribeResult { segments }.text(), " שלום לכולם. מתחילים.");
+        }
+    }
 }

@@ -77,12 +77,13 @@ internal class Notifications(private val context: Context) {
 
     fun update(notification: Notification) = post(ONGOING_ID, notification)
 
-    fun ready(entry: TranscriptEntry) = post(
+    /** A project is saved: ready, or kept without all of its text because the transcription [failed]. */
+    fun saved(entry: TranscriptEntry, failed: Boolean = false) = post(
         entry.id.hashCode(),
         NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(R.string.notification_ready))
-            .setContentText(entry.name)
+            .setContentTitle(if (failed) entry.name else context.getString(R.string.notification_ready))
+            .setContentText(if (failed) context.getString(R.string.transcript_failed) else entry.name)
             .setAutoCancel(true)
             .setContentIntent(openApp(entry.id))
             .build(),

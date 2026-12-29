@@ -1,6 +1,6 @@
-import { AlignmentType, BorderStyle, Document, HeadingLevel, ImageRun, Packer, Paragraph, ShadingType, TextRun } from 'docx'
+import { AlignmentType, BorderStyle, Document, HeadingLevel, ImageRun, Packer, PageOrientation, Paragraph, ShadingType, Table, TableCell, TableRow, TextRun, WidthType } from 'docx'
 import { formatDuration } from '~/components/html-view'
-import { parseMarkdown, type Run } from './markdown-blocks'
+import { columnWeights, hasWideTable, parseMarkdown, tableDirection, type Run, type TableBlock } from './markdown-blocks'
 import { markedVisual, withVisualMarks, type Visual } from './visuals'
 import { speakerName, type Segment, type SpeakerNames } from './transcript'
 import type { AiThreadEntry } from './transcripts-store'
@@ -26,6 +26,13 @@ export interface DrawnVisual {
 	width: number
 	height: number
 }
+
+/** Twips of text width on A4 with Word's default margins, upright and on its side. */
+const TABLE_WIDTH = 9026
+const WIDE_TABLE_WIDTH = 13958
+/** A4 in twips, as Word wants it: the short side first, turned by the orientation. */
+const A4 = { width: 11906, height: 16838 }
+const HEADER_FILL = 'CDEBD5'
 
 /** The widest a picture goes on an A4/Letter page with Word's default margins, in pixels at 96 dpi. */
 const PAGE_WIDTH_PX = 600
@@ -65,12 +72,12 @@ const SECTION_GAP = 360
  * An AI summary (Markdown) as Word paragraphs: real headings, bold and italic runs, lists, quotes and
  * rules, instead of the `###`, `**` and `---` the text is written with.
  */
-async function summaryParagraphs(summary: string, isRtl: boolean, drawVisual?: DocxExportOptions['drawVisual']) {
+async function summaryParagraphs(summary: string, isRtl: boolean, tableWidth: number, drawVisual?: DocxExportOptions['drawVisual']) {
 	const marked = drawVisual ? withVisualMarks(summary) : { text: summary, visuals: [] }
 	const drawn = new Map<Visual, DrawnVisual>()
 	for (const visual of marked.visuals) drawn.set(visual, await drawVisual!(visual))
 	const alignment = isRtl ? AlignmentType.RIGHT : AlignmentType.LEFT
-	const runs = (items: Run[], extra: { size?: number; bold?: boolean; italics?: boolean; color?: string } = {}) =>
+	const runs = (items: Run[], extra: { size?: number; bold?: boolean; italics?: boolean; color?: string; rtl?: boolean } = {}) =>
 		items.map(
 			(run) =>
 				new TextRun({
@@ -79,11 +86,43 @@ async function summaryParagraphs(summary: string, isRtl: boolean, drawVisual?: D
 					italics: extra.italics || run.italic,
 					size: extra.size ?? BODY_SIZE,
 					color: extra.color ?? INK,
-					rightToLeft: isRtl,
+					rightToLeft: extra.rtl ?? isRtl,
 					...(run.code ? { font: 'Courier New' } : {}),
 				}),
 		)
-	return parseMarkdown(marked.text).map((block) => {
+	/** A real Word table, so its text can be selected and edited. It reads in its own direction. */
+	const table = (block: TableBlock) => {
+		const direction = tableDirection(block)
+		const rtl = direction ? direction === 'rtl' : isRtl
+		const rows = [block.header, ...block.rows]
+		const weights = columnWeights(block)
+		const total = weights.reduce((sum, weight) => sum + weight, 0)
+		return new Table({
+			visuallyRightToLeft: rtl,
+			width: { size: 100, type: WidthType.PERCENTAGE },
+			columnWidths: weights.map((weight) => Math.floor((tableWidth * weight) / total)),
+			rows: rows.map(
+				(row, r) =>
+					new TableRow({
+						tableHeader: r === 0,
+						cantSplit: true,
+						children: row.map(
+							(cell) =>
+								new TableCell({
+									shading: r === 0 ? { type: ShadingType.CLEAR, color: 'auto', fill: HEADER_FILL } : undefined,
+									margins: { top: 60, bottom: 60, left: 100, right: 100 },
+									// No explicit alignment: each cell starts at its own start, and Word may read
+									// "right" in a right-to-left paragraph as its end.
+									children: [new Paragraph({ bidirectional: rtl, children: runs(cell, { bold: r === 0, rtl }) })],
+								}),
+						),
+					}),
+			),
+		})
+	}
+	return parseMarkdown(marked.text).flatMap((block): Paragraph | Table | (Paragraph | Table)[] => {
+		// Word merges tables that touch, and text needs room under one: an empty line follows each.
+		if (block.type === 'table') return [table(block), new Paragraph({ spacing: { after: 80 }, children: [] })]
 		const base = { alignment, bidirectional: isRtl, spacing: { line: LINE, after: PARAGRAPH_GAP } }
 		const visual = block.type === 'paragraph' ? markedVisual(block.runs.map((run) => run.text).join(''), marked.visuals) : null
 		const picture = visual && drawn.get(visual)
@@ -188,10 +227,13 @@ export async function toDocx(title: string, segments: Segment[], direction: 'rtl
 		paragraphs.push(body(text))
 	}
 
-	const summary = includeSummary ? await summaryParagraphs(options.summary ?? '', isRtl, options.drawVisual) : []
+	const asked = content !== 'transcript' ? (options.thread ?? []) : []
+	const wide = hasWideTable([includeSummary ? (options.summary ?? '') : '', ...asked.map((entry) => entry.answer)])
+	const tableWidth = wide ? WIDE_TABLE_WIDTH : TABLE_WIDTH
+	const summary = includeSummary ? await summaryParagraphs(options.summary ?? '', isRtl, tableWidth, options.drawVisual) : []
 	// Each question on the app's light green, as in the chat it was asked in, then its answer.
-	const thread: Paragraph[] = []
-	for (const entry of content !== 'transcript' ? (options.thread ?? []) : []) {
+	const thread: (Paragraph | Table)[] = []
+	for (const entry of asked) {
 		thread.push(
 			new Paragraph({
 				alignment,
@@ -201,7 +243,7 @@ export async function toDocx(title: string, segments: Segment[], direction: 'rtl
 				spacing: { before: 320, after: 120, line: LINE },
 				children: [new TextRun({ text: entry.question.trim(), size: BODY_SIZE, color: INK, rightToLeft: isRtl })],
 			}),
-			...(await summaryParagraphs(entry.answer, isRtl, options.drawVisual)),
+			...(await summaryParagraphs(entry.answer, isRtl, tableWidth, options.drawVisual)),
 		)
 	}
 	const doc = new Document({
@@ -219,6 +261,7 @@ export async function toDocx(title: string, segments: Segment[], direction: 'rtl
 		},
 		sections: [
 			{
+				properties: wide ? { page: { size: { ...A4, orientation: PageOrientation.LANDSCAPE } } } : {},
 				children: [
 					new Paragraph({
 						alignment: AlignmentType.CENTER,

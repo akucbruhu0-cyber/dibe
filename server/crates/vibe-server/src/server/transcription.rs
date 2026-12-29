@@ -19,17 +19,15 @@ pub(super) struct TranscriptionRequest {
     pub form: HashMap<String, String>,
 }
 
-pub(super) async fn transcribe(
-    config: AppConfig,
-    mut model: ModelLease,
-    request: TranscriptionRequest,
-) -> Result<Response, Response> {
+/// Blocks for as long as the decoding and the engine take: for a blocking thread, not an async one.
+pub(super) fn transcribe(config: AppConfig, mut model: ModelLease, request: TranscriptionRequest) -> Result<Response, Response> {
     let TranscriptionRequest { file, form } = request;
-    let (diarize_model, enhance_audio, stable_timestamps, vad_model_path, stream, response_format) = {
+    let (diarize_model, enhance_audio, normalize_loudness, stable_timestamps, vad_model_path, stream, response_format) = {
         let values = FormValues::new(&form);
         (
             values.string("diarize_model"),
             values.bool("enhance_audio"),
+            values.bool("normalize_loudness"),
             values.bool("stable_timestamps"),
             values.string("vad_model"),
             values.bool("stream"),
@@ -38,6 +36,7 @@ pub(super) async fn transcribe(
     };
     let audio_options = audio::ReadOptions {
         enhance_audio,
+        normalize_loudness,
         verbose: config.verbose(),
     };
     let samples = audio::read_path_with_options(file.path(), audio_options).map_err(|err| {

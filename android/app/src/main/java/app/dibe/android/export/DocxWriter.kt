@@ -4,6 +4,7 @@ import app.dibe.android.data.TranscriptRecord
 import app.dibe.android.data.jsTrim
 import app.dibe.android.ui.transcript.Visual
 import app.dibe.android.ui.transcript.extractVisuals
+import app.dibe.android.ui.transcript.strongRtl
 import app.dibe.android.ui.transcript.visualAt
 import java.io.OutputStream
 import java.util.zip.ZipEntry
@@ -43,6 +44,12 @@ internal object DocxWriter {
         val rtl: Boolean = false,
     )
 
+    /** The paper, in twips, and the room its margins leave. */
+    private class Page(val width: Int, val height: Int) {
+        val textWidth = width - 2 * PAGE_MARGIN
+        val textHeight = height - 2 * PAGE_MARGIN
+    }
+
     fun write(record: TranscriptRecord, options: ExportOptions, out: OutputStream) {
         val title = record.name
         val zip = ZipOutputStream(out)
@@ -72,6 +79,9 @@ internal object DocxWriter {
     /** [images] collects the summary's visuals as PNGs, in the order `image1.png`, `image2.png`…. */
     fun document(record: TranscriptRecord, options: ExportOptions, images: MutableList<ByteArray> = mutableListOf()): String {
         val rtl = options.rtl
+        val landscape = hasWideTable(record, options)
+        // A4; a table too wide for it turns the whole document sideways.
+        val page = if (landscape) Page(LONG_SIDE, SHORT_SIDE) else Page(SHORT_SIDE, LONG_SIDE)
         val body = StringBuilder()
         // Bidi paragraphs carry no w:jc: their default (start) is the right edge in every reader, while
         // w:jc="right" means a different side in Word than in LibreOffice once w:bidi is set.
@@ -110,7 +120,7 @@ internal object DocxWriter {
         val summary = record.summary ?: ""
         if (options.content != ExportContent.TRANSCRIPT && summary.jsTrim().isNotEmpty()) {
             if (both) heading(options.summaryLabel)
-            summary(body, summary, rtl, align, images)
+            summary(body, summary, rtl, align, page, images)
         }
         val thread = exportedThread(record, options)
         if (thread.isNotEmpty()) {
@@ -121,19 +131,19 @@ internal object DocxWriter {
                     align = align, bidi = rtl, keepNext = true, before = 320, after = 120, line = LINE, shade = "BFE9CB",
                     runs = listOf(Text(entry.question.jsTrim(), rtl = rtl)),
                 )
-                summary(body, entry.answer, rtl, align, images)
+                summary(body, entry.answer, rtl, align, page, images)
             }
         }
         // The drawing namespaces only when there is a drawing, so a plain export stays byte for byte the desktop's.
         val namespaces = if (images.isEmpty()) "" else " xmlns:r=\"$R\" xmlns:wp=\"$WP\" xmlns:a=\"$A\" xmlns:pic=\"$PIC\""
         return "$XML_HEADER<w:document xmlns:w=\"$W\"$namespaces><w:body>$body" +
-            "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>" +
-            "<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>" +
+            "<w:sectPr><w:pgSz w:w=\"${page.width}\" w:h=\"${page.height}\"${if (landscape) " w:orient=\"landscape\"" else ""}/>" +
+            "<w:pgMar w:top=\"$PAGE_MARGIN\" w:right=\"$PAGE_MARGIN\" w:bottom=\"$PAGE_MARGIN\" w:left=\"$PAGE_MARGIN\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>" +
             "</w:sectPr></w:body></w:document>"
     }
 
     /** The AI summary's Markdown as real headings, bold and italic runs, lists, quotes and rules. */
-    private fun summary(body: StringBuilder, summary: String, rtl: Boolean, align: String?, images: MutableList<ByteArray>) {
+    private fun summary(body: StringBuilder, summary: String, rtl: Boolean, align: String?, page: Page, images: MutableList<ByteArray>) {
         fun runs(items: List<Run>, size: Int = BODY_SIZE, bold: Boolean = false, italic: Boolean = false, color: String = INK) =
             items.map { Text(it.text, size, color, bold || it.bold, italic || it.italic, it.code, rtl) }
         val (marked, visuals) = extractVisuals(summary)
@@ -162,22 +172,62 @@ internal object DocxWriter {
                         runs = listOf(Text("$marker\t", rtl = rtl)) + runs(items),
                     )
                 }
+                is Block.Table -> body.table(block, rtl, page.textWidth)
                 is Block.Paragraph -> {
                     val visual = visualAt(block.runs.joinToString("") { it.text }, visuals)
-                    if (visual != null) body.picture(visual, images)
+                    if (visual != null) body.picture(visual, images, maxHeight = page.textHeight / 20f)
                     else body.paragraph(align = align, bidi = rtl, line = LINE, after = PARAGRAPH_GAP, runs = runs(block.runs))
                 }
             }
         }
     }
 
+    /** A native Word table, full width, its header repeating on every page and no row split between two. */
+    private fun StringBuilder.table(table: Block.Table, documentRtl: Boolean, textWidth: Int) {
+        val rtl = table.rtl ?: documentRtl
+        val all = listOf(table.header) + table.rows
+        val widths = columnWidths(table.header.indices.map { c -> all.maxOf { it[c].text().length } }, textWidth.toFloat())
+            .map { it.toInt() }
+        // Children in the schema's order (CT_TblPr, CT_TcPr), as for paragraphs.
+        append("<w:tbl><w:tblPr>")
+        if (rtl) append("<w:bidiVisual/>")
+        append("<w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>")
+        for (side in listOf("top", "left", "bottom", "right", "insideH", "insideV")) {
+            append("<w:$side w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CFE0D4\"/>")
+        }
+        append("</w:tblBorders></w:tblPr><w:tblGrid>")
+        widths.forEach { append("<w:gridCol w:w=\"$it\"/>") }
+        append("</w:tblGrid>")
+        all.forEachIndexed { r, row ->
+            val header = r == 0
+            append("<w:tr><w:trPr><w:cantSplit/>${if (header) "<w:tblHeader/>" else ""}</w:trPr>")
+            row.forEachIndexed { c, cell ->
+                append("<w:tc><w:tcPr><w:tcW w:w=\"${widths[c]}\" w:type=\"dxa\"/>")
+                if (header) append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"CDEBD5\"/>")
+                append("</w:tcPr>")
+                // Word has no automatic direction, so each cell's is worked out here.
+                val cellRtl = strongRtl(cell.text()) ?: rtl
+                paragraph(
+                    align = if (cellRtl) null else "left", bidi = cellRtl, before = 40, after = 40,
+                    runs = cell.map { Text(it.text, BODY_SIZE, bold = header || it.bold, italic = it.italic, code = it.code, rtl = cellRtl) },
+                )
+                append("</w:tc>")
+            }
+            append("</w:tr>")
+        }
+        append("</w:tbl>")
+        // Word merges two tables that touch, and wants a paragraph after the last one in a body.
+        paragraph(runs = emptyList(), after = 0)
+    }
+
     /** [visual] as an inline PNG the width of the text column, its title as the alt text. */
-    private fun StringBuilder.picture(visual: Visual, images: MutableList<ByteArray>) {
+    private fun StringBuilder.picture(visual: Visual, images: MutableList<ByteArray>, maxHeight: Float) {
         val drawing = VisualDrawing(visual, TEXT_WIDTH_PT)
         images += drawing.png(3f)
         val n = images.size
-        val cx = (TEXT_WIDTH_PT * EMU_PER_PT).toLong()
-        val cy = (drawing.height * EMU_PER_PT).toLong()
+        val scale = minOf(1f, maxHeight / drawing.height)
+        val cx = (TEXT_WIDTH_PT * scale * EMU_PER_PT).toLong()
+        val cy = (drawing.height * scale * EMU_PER_PT).toLong()
         val alt = xmlText(visual.title)
         append("<w:p><w:pPr><w:keepLines/><w:spacing w:before=\"200\" w:after=\"200\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing>")
         append("<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"$cx\" cy=\"$cy\"/>")
@@ -277,8 +327,12 @@ internal object DocxWriter {
     private const val A = "http://schemas.openxmlformats.org/drawingml/2006/main"
     private const val PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 
-    /** A4 less the two 1440-twip margins, in points; the width every visual is drawn at. */
-    private const val TEXT_WIDTH_PT = (11906 - 2 * 1440) / 20f
+    private const val SHORT_SIDE = 11906 // A4 in twips
+    private const val LONG_SIDE = 16838
+    private const val PAGE_MARGIN = 1440
+
+    /** The upright text column in points: the width every visual is drawn at, on either page. */
+    private const val TEXT_WIDTH_PT = (SHORT_SIDE - 2 * PAGE_MARGIN) / 20f
     private const val EMU_PER_PT = 12700f
 
     private fun contentTypes(png: Boolean) =

@@ -1,6 +1,5 @@
 package app.dibe.android.ui.transcript
 
-import app.dibe.android.ai.VisualPass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -30,7 +29,7 @@ class VisualTest {
     }
 
     @Test
-    fun tree_and_timeline_and_compare() {
+    fun tree_and_timeline() {
         val tree = parseVisual("tree", "start::מהו המוקד?\n- תיאוריה => t\n- שטח => e\n\nt::סקירה\nהשוואת מודלים.\n\ne::ראיונות") as Visual.Tree
         assertEquals("start", tree.start)
         assertEquals(listOf("תיאוריה" to "t", "שטח" to "e"), tree.nodes.getValue("start").choices)
@@ -38,10 +37,6 @@ class VisualTest {
 
         val timeline = parseVisual("timeline", "שבועיים | גיבוש | בחירת מאמרים\nסוף הסמסטר | הגשה") as Visual.Timeline
         assertEquals(Visual.Timeline.Event("סוף הסמסטר", "הגשה", ""), timeline.events[1])
-
-        val compare = parseVisual("compare", "| גישה | רעיון |\n|---|---|\n| מינימליסטית | לוגיקה |\n| פרגמטית |") as Visual.Compare
-        assertEquals(listOf("גישה", "רעיון"), compare.header)
-        assertEquals(listOf("פרגמטית", ""), compare.rows[1])
     }
 
     @Test
@@ -53,34 +48,69 @@ class VisualTest {
     }
 
     @Test
-    fun merge_placesEachVisualAtTheEndOfItsSection() {
-        val summary = "פתיחה.\n\n### גישות מרכזיות\n\n- אחת\n\n### **תובנות**\n\n- שתיים"
-        val answer = "Sure!\n```dibe:chart\nafter: גישות מרכזיות\ntitle: ה\nא | 1\n```\n```dibe:flow\nafter: תובנות\nא -> ב\n```\n```dibe:timeline\nafter: אין כזו\nמחר | משהו\n```"
-        val merged = VisualPass.merge(summary, answer)
-        val chart = merged.indexOf("```dibe:chart")
-        assertTrue(chart > merged.indexOf("- אחת") && chart < merged.indexOf("### **תובנות**"))
-        assertTrue(merged.indexOf("```dibe:flow") > merged.indexOf("- שתיים"))
-        assertTrue(merged.trimEnd().endsWith("מחר | משהו\n```"))
-        assertTrue("after:" !in merged)
-        assertTrue("Sure!" !in merged)
-    }
-
-    @Test
-    fun merge_readsBoldOnlyHeadings_andTreeReadsHebrewIds() {
-        val merged = VisualPass.merge("**סקירה:**\n\nטקסט.\n\n**החלטות**\n\n- אחת", "```dibe:flow\nafter: סקירה\nא -> ב\n```")
-        assertTrue(merged.indexOf("```dibe:flow") < merged.indexOf("**החלטות**"))
+    fun tree_readsHebrewIds() {
         val tree = parseVisual("tree", "התחלה::לבחור?\n- כן => אישור\n\nאישור::ממשיכים") as Visual.Tree
         assertEquals(listOf("כן" to "אישור"), tree.nodes.getValue("התחלה").choices)
     }
 
     @Test
-    fun tablesBecomeComparisons_butNotInsideCode() {
-        val (_, visuals) = extractVisuals("סיכום:\n\n| קטגוריה | הגדרה |\n| :--- | :--- |\n| **זמן** | משער |\n| איכות | רשלני |\n\nסוף")
-        val compare = visuals.single() as Visual.Compare
-        assertEquals(listOf("קטגוריה", "הגדרה"), compare.header)
-        assertEquals(listOf(listOf("זמן", "משער"), listOf("איכות", "רשלני")), compare.rows)
-        val code = "```\n| a | b |\n|---|---|\n```"
-        assertEquals(code, tablesAsVisuals(code))
+    fun flow_labelsParsed() {
+        val flow = parseVisual("flow", "Q? -> [yes] A\nQ? → [no] B\nA -> Done") as Visual.Flow
+        assertEquals(
+            listOf(FlowEdge("Q?", "A", "yes", false), FlowEdge("Q?", "B", "no", false), FlowEdge("A", "Done", "", false)),
+            flow.edges,
+        )
+    }
+
+    @Test
+    fun flow_splitPutsBothTargetsInTheNextLayer() {
+        val flow = parseVisual("flow", "Q? -> [yes] A\nQ? -> [no] B") as Visual.Flow
+        assertEquals(listOf(listOf("Q?"), listOf("A", "B")), flow.layers)
+    }
+
+    @Test
+    fun flow_backEdgeFlaggedAndLeavesLayers() {
+        val flow = parseVisual("flow", "A -> B\nB -> [again] A\nB -> C") as Visual.Flow
+        assertEquals(FlowEdge("B", "A", "again", true), flow.edges[1])
+        assertEquals(listOf(listOf("A"), listOf("B"), listOf("C")), flow.layers)
+        assertEquals(listOf("↩ again: A"), flow.backNotes("B"))
+        assertEquals("**F**\n1. A\n2. B\n  - ↩ again: A\n3. C", visualsAsMarkdown("```dibe:flow\ntitle: F\nA -> B\nB -> [again] A\nB -> C\n```"))
+    }
+
+    @Test
+    fun flow_oldUnlabeledTwoNodeFlowStillParses() {
+        val flow = parseVisual("flow", "Step one -> Step two -> Step three\nX -> Y") as Visual.Flow
+        assertEquals(listOf(listOf("Step one", "X"), listOf("Step two", "Y"), listOf("Step three")), flow.layers)
+        assertEquals(listOf(listOf("א"), listOf("ב")), (parseVisual("flow", "א -> ב") as Visual.Flow).layers)
+        assertEquals("1. Q?\n2. yes: A · no: B", visualsAsMarkdown("```dibe:flow\nQ? -> [yes] A\nQ? -> [no] B\n```"))
+    }
+
+    @Test
+    fun legacyComparisonFences_becomeMarkdownTables() {
+        assertEquals("**ח**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |", legacyTables("```dibe:compare\ntitle: ח\nA | B\n1 | 2\n```"))
+        // Neighbouring text is kept apart; the model's own separator and empty rows go, empty cells stay.
+        assertEquals(
+            "לפני\n\n|  | B |\n| --- | --- |\n| x \\| y |  |\n| - | - |\n\nאחרי",
+            legacyTables("לפני\n```dibe:table\nafter: ח\ntitle: \"\"\n| | B |\n|---|---|\n| x \\| y | | extra |\n| | |\n- | -\n```\nאחרי"),
+        )
+        assertEquals("a\n\nb", legacyTables("a\n\n```dibe-compare\ntitle: ריק\n```\n\nb").replace(Regex("\n{3,}"), "\n\n"))
+        // Still streaming, or quoted inside a code block: left alone.
+        val open = "```dibe:compare\nA | B\n1 | 2"
+        assertEquals(open, legacyTables(open))
+        val quoted = "````\n```dibe:compare\nA | B\n````"
+        assertEquals(quoted, legacyTables(quoted))
+        val pipes = "| a |\r\n|---|\r\n"
+        assertEquals(pipes, legacyTables(pipes))
+        assertNull(parseVisual("compare", "A | B\n1 | 2"))
+    }
+
+    @Test
+    fun legacyComparisons_areDrawnAsTablesEverywhere_notAsVisuals() {
+        val markdown = "```dibe:compare\nA | B\n1 | 2\n```"
+        assertTrue(parseMarkdown(markdown).single() is MdBlock.Table)
+        val (marked, visuals) = extractVisuals(markdown)
+        assertTrue(visuals.isEmpty())
+        assertTrue(app.dibe.android.export.parseMarkdown(marked).single() is app.dibe.android.export.Block.Table)
     }
 
     @Test

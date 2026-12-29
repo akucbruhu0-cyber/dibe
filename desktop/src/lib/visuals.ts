@@ -5,6 +5,8 @@
  * is not shown. Port of android/.../ui/transcript/Visual.kt and ai/VisualPass.kt; keep them in step.
  */
 
+import { legacyTables, splitCells as cells, textDirection } from './markdown-tables'
+
 export interface ChartRow {
 	label: string
 	value: number
@@ -16,6 +18,13 @@ export interface TimelineEvent {
 	title: string
 	detail: string
 }
+/** An arrow between two steps, by their display names. `back` leads to an earlier step and does not shape the layers. */
+export interface FlowEdge {
+	from: string
+	to: string
+	label: string
+	back: boolean
+}
 export interface TreeNode {
 	title: string
 	body: string
@@ -25,16 +34,12 @@ export interface TreeNode {
 export type Visual =
 	| { kind: 'chart'; title: string; pie: boolean; rows: ChartRow[] }
 	/** Top to bottom: each node sits one layer below its deepest parent. */
-	| { kind: 'flow'; title: string; layers: string[][] }
+	| { kind: 'flow'; title: string; layers: string[][]; edges: FlowEdge[] }
 	| { kind: 'timeline'; title: string; events: TimelineEvent[] }
 	/** Starts at `start`, else the first node. */
 	| { kind: 'tree'; title: string; start: string; nodes: Record<string, TreeNode> }
-	/** The first row names the columns; each later row is one item. */
-	| { kind: 'compare'; title: string; header: string[]; rows: string[][] }
 
 const MAX_ROWS = 8
-/** A comparison is also every Markdown table (see `tablesAsVisuals`), which runs longer than a chart. */
-const MAX_TABLE_ROWS = 30
 const META = /^\s*(title|type|after)\s*:\s*(.*)$/i
 const NUMBER = /-?\d+(?:[.,]\d+)?/
 const HEX = /^#?([0-9a-fA-F]{6})$/
@@ -43,13 +48,6 @@ const HEX = /^#?([0-9a-fA-F]{6})$/
 export function visualKind(info: string): string | null {
 	return /(?:^|language-)dibe[:-]([a-z]+)$/i.exec(info.trim())?.[1]?.toLowerCase() ?? null
 }
-
-const cells = (line: string) =>
-	line
-		.trim()
-		.replace(/^\|+|\|+$/g, '')
-		.split('|')
-		.map((cell) => cell.trim())
 
 export function parseVisual(kind: string, body: string): Visual | null {
 	const meta: Record<string, string> = {}
@@ -72,9 +70,6 @@ export function parseVisual(kind: string, body: string): Visual | null {
 		case 'tree':
 		case 'decision-tree':
 			return tree(title, rows)
-		case 'compare':
-		case 'table':
-			return compare(title, rows)
 		default:
 			return null
 	}
@@ -100,33 +95,64 @@ function chart(title: string, type: string, lines: string[]): Visual | null {
 /** A node's identity without a trailing "(...)": models shorten "Fear (panic)" to "Fear" on its next line. */
 const nodeKey = (name: string) => name.split(' (')[0].trim().toLowerCase()
 
+const LABEL = /^\[([^\]]*)\]\s*(.*)$/
+
+/** `A -> B`, `A -> [yes] B`, or a chain `A -> B -> C`; a step may split, join, or lead back. */
 function flow(title: string, lines: string[]): Visual | null {
 	const names = new Map<string, string>() // key -> longest spelling seen
-	const edges: [string, string][] = []
+	const arrows: { from: string; to: string; label: string }[] = []
 	for (const line of lines) {
-		const parts = line
-			.split(/->|→/)
-			.map((part) => part.trim().replace(/^[-•\s]+/, ''))
-			.filter(Boolean)
-		for (const name of parts) {
-			const seen = names.get(nodeKey(name))
-			if (!seen || name.length > seen.length) names.set(nodeKey(name), name)
-		}
-		for (let i = 1; i < parts.length; i++) {
-			if (nodeKey(parts[i - 1]) !== nodeKey(parts[i])) edges.push([nodeKey(parts[i - 1]), nodeKey(parts[i])])
+		let previous: string | null = null
+		for (const [index, raw] of line.split(/->|→/).entries()) {
+			const labeled = index > 0 ? LABEL.exec(raw.trim()) : null
+			const name = (labeled ? labeled[2] : raw).trim().replace(/^[-•\s]+/, '')
+			if (!name) continue
+			const key = nodeKey(name)
+			const seen = names.get(key)
+			if (!seen || name.length > seen.length) names.set(key, name)
+			if (previous !== null && previous !== key && !arrows.some((a) => a.from === previous && a.to === key && a.label === (labeled?.[1].trim() ?? '')))
+				arrows.push({ from: previous, to: key, label: labeled?.[1].trim() ?? '' })
+			previous = key
 		}
 	}
 	if (names.size < 2) return null
-	// Longest-path layering; a cycle stops growing after names.size rounds.
+	// In order of writing, an arrow to a step that already leads here closes a loop: it goes back.
+	const next = new Map<string, string[]>()
+	const reaches = (from: string, to: string, seen = new Set<string>()): boolean =>
+		from === to || (!seen.has(from) && (seen.add(from), (next.get(from) ?? []).some((step) => reaches(step, to, seen))))
+	const edges = arrows.map((arrow) => {
+		const back = reaches(arrow.to, arrow.from)
+		if (!back) next.set(arrow.from, [...(next.get(arrow.from) ?? []), arrow.to])
+		return { ...arrow, back }
+	})
+	// Longest-path layering over the forward arrows, which form no cycle.
 	const layer = new Map([...names.keys()].map((key) => [key, 0]))
 	for (let round = 0; round < names.size; round++) {
-		for (const [a, b] of edges) {
-			if (layer.get(b)! < layer.get(a)! + 1) layer.set(b, Math.min(layer.get(a)! + 1, names.size))
-		}
+		for (const edge of edges) if (!edge.back && layer.get(edge.to)! < layer.get(edge.from)! + 1) layer.set(edge.to, layer.get(edge.from)! + 1)
 	}
 	const byLayer = new Map<number, string[]>()
 	for (const [key, name] of names) byLayer.set(layer.get(key)!, [...(byLayer.get(layer.get(key)!) ?? []), name])
-	return { kind: 'flow', title, layers: [...byLayer.entries()].sort(([a], [b]) => a - b).map(([, list]) => list) }
+	return {
+		kind: 'flow',
+		title,
+		layers: [...byLayer.entries()].sort(([a], [b]) => a - b).map(([, list]) => list),
+		edges: edges.map((edge) => ({ ...edge, from: names.get(edge.from)!, to: names.get(edge.to)! })),
+	}
+}
+
+type Flow = Extract<Visual, { kind: 'flow' }>
+
+/**
+ * What every renderer writes inside a step's box besides its name: the labels on the arrows into it
+ * (with their source when the layer above holds more than that one step), and each arrow back.
+ */
+export function flowNotes(visual: Flow, name: string, level: number): { into: string; back: string[] } {
+	const above = visual.layers[level - 1] ?? []
+	const into = visual.edges
+		.filter((edge) => !edge.back && edge.to === name && edge.label)
+		.map((edge) => (above.length === 1 && above[0] === edge.from ? edge.label : `${edge.from}: ${edge.label}`))
+	const back = visual.edges.filter((edge) => edge.back && edge.from === name).map((edge) => `↩ ${edge.label ? `${edge.label}: ` : ''}${edge.to}`)
+	return { into: into.join(' · '), back }
 }
 
 function timeline(title: string, lines: string[]): Visual | null {
@@ -170,13 +196,6 @@ function tree(title: string, lines: string[]): Visual | null {
 	return { kind: 'tree', title, start: 'start' in nodes ? 'start' : ids[0], nodes }
 }
 
-function compare(title: string, lines: string[]): Visual | null {
-	const rows = lines.filter((line) => !/^[\s|:-]+$/.test(line)).map(cells).filter((row) => row[0])
-	if (rows.length < 2 || rows[0].length < 2) return null
-	const header = rows[0]
-	return { kind: 'compare', title, header, rows: rows.slice(1, MAX_TABLE_ROWS + 1).map((row) => header.map((_, i) => row[i] ?? '')) }
-}
-
 /** Every ```` ```dibe:… ```` block, closed. */
 const FENCED = /^[ \t]*`{3,}[ \t]*dibe[:-]([a-zA-Z]+)[ \t]*\n([\s\S]*?)\n[ \t]*`{3,}[ \t]*$/gm
 
@@ -192,7 +211,15 @@ function asMarkdown(visual: Visual): string {
 			break
 		}
 		case 'flow':
-			visual.layers.forEach((names, i) => lines.push(`${i + 1}. ${names.join(' · ')}`))
+			visual.layers.forEach((names, level) => {
+				lines.push(`${level + 1}. ${names.join(' · ')}`)
+				for (const name of names) {
+					const { into, back } = flowNotes(visual, name, level)
+					const owner = names.length > 1 ? `${name}: ` : ''
+					if (into) lines.push(`  - ${into} → ${name}`)
+					for (const note of back) lines.push(`  - ${owner}${note}`)
+				}
+			})
 			break
 		case 'timeline':
 			for (const event of visual.events) lines.push(`- **${event.time}** ${event.title}${event.detail.trim() ? `: ${event.detail}` : ''}`)
@@ -203,44 +230,13 @@ function asMarkdown(visual: Visual): string {
 				for (const [label, target] of node.choices) lines.push(`  - ${label} → ${visual.nodes[target]?.title ?? target}`)
 			}
 			break
-		case 'compare':
-			for (const row of visual.rows) {
-				lines.push(`- **${row[0]}**`)
-				row.slice(1).forEach((cell, c) => cell.trim() && lines.push(`  - ${visual.header[c + 1]}: ${cell}`))
-			}
-			break
 	}
 	return lines.join('\n')
 }
 
-const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/
-
-/**
- * Every Markdown table as a comparison visual. No renderer here draws tables (the screen, PDF, Word
- * and HTML all showed the pipes), and a table is exactly a comparison: a header row, then one row per item.
- */
-export function tablesAsVisuals(markdown: string): string {
-	const lines = markdown.split('\n')
-	const out: string[] = []
-	let fenced = false
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i]
-		if (/^\s*`{3,}/.test(line)) fenced = !fenced
-		const separator = lines[i + 1] ?? ''
-		if (!fenced && line.includes('|') && separator.includes('|') && TABLE_SEPARATOR.test(separator)) {
-			let end = i + 2
-			while (end < lines.length && lines[end].includes('|') && lines[end].trim()) end++
-			const rows = [line, ...lines.slice(i + 2, end)].map((row) => row.replace(/\*\*|__/g, ''))
-			out.push('```dibe:compare', ...rows, '```')
-			i = end - 1
-		} else out.push(line)
-	}
-	return out.join('\n')
-}
-
 /** [markdown] with every visual written out as plain Markdown, for files that can't draw it. */
 export function visualsAsMarkdown(markdown: string): string {
-	return tablesAsVisuals(markdown).replace(FENCED, (_, kind: string, body: string) => {
+	return legacyTables(markdown).replace(FENCED, (_, kind: string, body: string) => {
 		const visual = parseVisual(kind.toLowerCase(), body)
 		return visual ? asMarkdown(visual) : ''
 	})
@@ -253,7 +249,7 @@ export function visualsAsMarkdown(markdown: string): string {
  */
 export function withVisualMarks(markdown: string): { text: string; visuals: Visual[] } {
 	const visuals: Visual[] = []
-	const text = tablesAsVisuals(markdown).replace(FENCED, (_, kind: string, body: string) => {
+	const text = legacyTables(markdown).replace(FENCED, (_, kind: string, body: string) => {
 		const visual = parseVisual(kind.toLowerCase(), body)
 		if (!visual) return ''
 		visuals.push(visual)
@@ -280,136 +276,29 @@ export function visualDirection(visual: Visual): 'rtl' | 'ltr' | null {
 				? visual.layers.flat().join()
 				: visual.kind === 'timeline'
 					? visual.events.map((event) => event.title).join()
-					: visual.kind === 'tree'
-						? Object.values(visual.nodes).map((node) => node.title).join()
-						: visual.header.join())
-	const strong = /[\p{Script=Hebrew}\p{Script=Arabic}]|[\p{L}]/u.exec(text)?.[0]
-	if (!strong) return null
-	return /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(strong) ? 'rtl' : 'ltr'
+					: Object.values(visual.nodes).map((node) => node.title).join())
+	return textDirection(text)
 }
 
 /** Presets whose output is not a summary get no visuals. */
 export const visualsApply = (prompt: string) => !/^[\s\S]{0,200}\bTranslate this transcript\b/.test(prompt)
 
-/** The second pass after a summary; `{summary}` and `{transcript}` are filled by the caller. */
-export const VISUAL_PROMPT = `Output only the requested content. No introductions, explanations, or commentary.
-
-You may add visuals to the summary of a recording below: 0 to 3 of them, each only where it shows something the text alone conveys poorly. When nothing fits, output nothing at all. Write each as a fenced block in exactly one of these formats. All visible text is in {language}; labels are short (at most 6 words).
-
-Choose the kind by what the content holds:
-- numbers said in the recording (amounts, shares, counts, scores): chart
-- a process, or causes and their effects: flow
-- dates, deadlines, phases or an order of events: timeline
-- a choice the listener faces, with its outcomes: tree
-- two or more options, approaches or people side by side: compare
-
-Put each visual under the heading whose section it explains.
-
-A chart, for amounts, proportions, counts or scores. type is bar or pie. One row per item: label | number | optional #hex color. Use only numbers said in the recording; never estimate or invent them.
-\`\`\`dibe:chart
-after: <a heading of the summary, copied exactly>
-type: pie
-title: <title>
-Label one | 50
-Label two | 30
-Label three | 20
-\`\`\`
-
-A flow, for a process, a cause and its effects, or how one thing led to another. One arrow per line; write each step with the same words every time.
-\`\`\`dibe:flow
-after: <heading>
-title: <title>
-Step one -> Step two
-Step two -> Step three
-\`\`\`
-
-A timeline, for dates, deadlines, phases or the order things happen. One row per event: when | what | optional detail.
-\`\`\`dibe:timeline
-after: <heading>
-title: <title>
-Week 1 | Kickoff | Define the scope
-\`\`\`
-
-A decision tree, for a choice the listener faces. Nodes are \`id::Title\` (id is one short word), an optional line of explanation, then \`- Choice => id\`. The first node is start.
-\`\`\`dibe:tree
-after: <heading>
-title: <title>
-start::Question?
-- Option A => a
-- Option B => b
-
-a::Outcome A
-What it means.
-
-b::Outcome B
-What it means.
-\`\`\`
-
-A comparison, for two or more approaches, options, positions or people set side by side. The first row names the columns; each later row is one item.
-\`\`\`dibe:compare
-after: <heading>
-title: <title>
-Approach | Main idea | Weakness
-First | ... | ...
-Second | ... | ...
-\`\`\`
-
-Do not repeat a kind unless the content clearly calls for it. Only blocks, nothing between them.
-
-<summary>
-{summary}
-</summary>
-
-<transcript>
-{transcript}
-</transcript>`
-
 /** A `#` heading, or a line that is only bold (`**Key points:**`), which models often write instead. */
-/** For a question's answer: the same formats, without `after:`, since an answer has no sections. */
-export const ASK_VISUALS = `When a visual would make the answer clearer (numbers said in the recording, a process, an order of events, a choice, options side by side), add it as a fenced block in one of these formats, with its text in {language}. Use a comparison block instead of a Markdown table.
-
-${VISUAL_PROMPT.slice(VISUAL_PROMPT.indexOf('A chart,'), VISUAL_PROMPT.indexOf('Do not repeat'))
-	.replace(/^after: .*\n/gm, '')
-	.trim()}`
-
 const HEADING = /^\s{0,3}(?:#{1,6}\s+(.*?)\s*#*|\*\*([^*]+?)\*\*\s*:?|__([^_]+?)__\s*:?)\s*$/
-const ANSWER_BLOCK = /```[ \t]*dibe[:-]([a-z]+)[ \t]*\n([\s\S]*?)\n[ \t]*```/gi
-const AFTER = /^\s*after\s*:\s*(.*)$/im
-const plain = (text: string) => text.replace(/[*_`#]/g, '').trim().replace(/:$/, '').trim().toLowerCase()
+/** A heading's text as `after:` lines are matched against it. */
+export const plainHeading = (text: string) => text.replace(/[*_`#]/g, '').trim().replace(/:$/, '').trim().toLowerCase()
 
-/** The line index just before the heading after the one matching `after`, or null. */
-function sectionEnd(lines: string[], after: string): number | null {
+/** The line index just before the heading after the one matching `after` (see `plainHeading`), or null. */
+export function sectionEnd(lines: string[], after: string): number | null {
 	if (!after) return null
 	const start = lines.findIndex((line) => {
 		const heading = HEADING.exec(line)
 		if (!heading) return false
-		const text = plain(heading[1] ?? heading[2] ?? heading[3] ?? '')
+		const text = plainHeading(heading[1] ?? heading[2] ?? heading[3] ?? '')
 		return text !== '' && (text === after || text.includes(after) || after.includes(text))
 	})
 	if (start < 0) return null
 	let end = start + 1
 	while (end < lines.length && !HEADING.test(lines[end])) end++
 	return end
-}
-
-/** `summary` with each closed block of `answer` at the end of the section its `after:` names; others go last. */
-export function mergeVisuals(summary: string, answer: string): string {
-	const lines = summary.trimEnd().split('\n')
-	const tail: string[] = []
-	for (const match of answer.matchAll(ANSWER_BLOCK)) {
-		const kind = match[1].toLowerCase()
-		const body = match[2]
-		const after = plain(AFTER.exec(body)?.[1] ?? '')
-		const clean = body
-			.replace(new RegExp(AFTER.source, 'gim'), '')
-			.split('\n')
-			.filter((line) => line.trim() || kind === 'tree')
-			.join('\n')
-			.trim()
-		const fenced = ['', `\`\`\`dibe:${kind}`, clean, '```', '']
-		const at = sectionEnd(lines, after)
-		if (at === null) tail.push(...fenced)
-		else lines.splice(at, 0, ...fenced)
-	}
-	return [...lines, ...tail].join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }

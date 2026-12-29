@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- History screen: the 24-hour trash. Same text as the desktop's trash* keys. -->
+<resources>
+    <string name="trash_title">סל מחזור</string>
+    <string name="trash_hint">הקלטות שנמחקו נשמרות כאן 24 שעות</string>
+    <string name="trash_restore">שחזור</string>
+    <string name="trash_delete_now">מחק עכשיו</string>
+    <string name="trash_hours_left">נשארו %1$d שעות</string>
+    <string name="trash_empty">סל המחזור ריק</string>
+    <string name="trash_restore_failed">לא ניתן לשחזר את %1$s</string>
+    <string name="trash_delete_now_body">%1$s יימחק לצמיתות, ואי אפשר לבטל את זה.</string>
+    <string name="trash_delete_body">%1$s יעבור לסל המחזור ויישאר שם 24 שעות.</string>
+</resources>

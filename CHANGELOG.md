@@ -1,5 +1,23 @@
 # Changelog
 
+## DIBE 1.5.0 — 2026-12-04
+
+Real tables in every export, find in the page, files for the AI to read, and updates that arrive by themselves on the desktop.
+
+### New
+
+- **Automatic updates on the desktop.** DIBE looks for a new version when it starts, every 6 hours while it stays open, and from "Check for updates" in Settings. An update downloads only when you ask, installs only if it is signed with this project's key, and never while a recording, a transcription or a summary is running. The versions before this one cannot update themselves: install this one by hand once.
+- **Find with Cmd/Ctrl+F** in the finished transcript, the summary (tables included) and the live transcript, on the desktop and on Android. It shows a count with next and previous, understands Hebrew without vowel points, and works on a Hebrew keyboard layout. New live text never moves the page under you.
+- **Attach files to a recording**: the lesson's slides, a handout, a glossary. Word, PowerPoint, PDF, images and text files are kept with the recording and read by the automatic summary, "Summarize again" and your follow-up questions. You can add them while recording. On Android they come from the system file picker, which includes Google Drive.
+- **Real tables of any size.** What the AI compares is a real table on screen and in PDF, Word, HTML, Markdown and text. A table with more than six columns turns the PDF or Word page sideways, and a long table repeats its header on every page. Comparison cards are gone; older summaries show their comparisons as tables too. Summaries now ask for a table whenever items are compared, with every item and attribute.
+
+### Fixes
+
+- **Live words appear once.** Text that arrived while the window was hidden no longer plays back all at once on return, and a finished sentence no longer plays its words a second time.
+- **Android exports follow the summary's language.** A Hebrew summary of an English recording is no longer laid out left to right.
+- **Tables lose nothing:** an empty top-left cell, one-column tables, escaped pipes and rows past the 30th are all kept.
+- **Records keep what this version does not know**, so an older DIBE no longer erases data written by a newer one.
+
 ## DIBE 1.4.0 — 2026-11-13
 
 Charts that land where they belong, tables everywhere, a redesigned PDF, and follow-up questions in your exports.

@@ -468,8 +468,6 @@
 	"savedProjects": "已保存的项目",
 	"deleteAllProjects": "删除所有项目",
 	"deleteAllProjectsInfo": "从项目文件夹中移除 {count} 个已保存的项目。",
-	"deleteAllProjectsBody": "要删除全部 {count} 个已保存的项目吗？它们的转录和音频副本都会被移除。此操作无法撤销。",
-	"deleteAllProjectsDone": "已删除 {count} 个项目",
 	"deleteAllProjectsFailed": "{count} 个项目无法删除",
 	"noProjectsYet": "还没有保存任何内容",
 	"resizeSidebar": "调整侧栏宽度",

@@ -8,8 +8,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import app.dibe.android.R
+import app.dibe.android.ui.theme.PlexMono
 import app.dibe.android.models.Fit
 import app.dibe.android.models.Tier
 import java.util.Locale
@@ -20,8 +20,8 @@ fun Eyebrow(text: String, modifier: Modifier = Modifier, color: Color = Material
     Text(text.uppercase(), modifier, color = color, style = MaterialTheme.typography.labelSmall)
 }
 
-/** Timers and timestamps: monospace so the digits don't jitter as they tick (desktop `font-mono`). */
-val ClockFamily = FontFamily.Monospace
+/** Timers and timestamps: IBM Plex Mono, so the digits don't jitter as they tick. */
+val ClockFamily = PlexMono
 
 /** `mm:ss`, or `h:mm:ss` from an hour on. */
 fun formatClock(ms: Long): String {

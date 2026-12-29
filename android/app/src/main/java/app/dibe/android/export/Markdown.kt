@@ -4,13 +4,15 @@ import app.dibe.android.data.JS_NON_SPACE
 import app.dibe.android.data.JS_SPACE
 import app.dibe.android.data.JS_SPACES
 import app.dibe.android.data.jsTrim
+import app.dibe.android.ui.transcript.MdTable
+import app.dibe.android.ui.transcript.tableAt
 import app.dibe.android.ui.transcript.visualsAsMarkdown
 
 /**
  * Port of desktop/src/lib/markdown-blocks.ts: the Markdown subset AI summaries use, read into blocks
  * that each export draws in its own terms. Output must stay identical to the TS (golden tests).
  */
-// ponytail: no tables, fenced code or backslash escapes; the desktop renders none of them either.
+// ponytail: no fenced code or backslash escapes; the desktop renders neither. A fence only hides its tables.
 
 internal data class Run(val text: String, val bold: Boolean = false, val italic: Boolean = false, val code: Boolean = false) {
     fun sameMarks(other: Run) = bold == other.bold && italic == other.italic && code == other.code
@@ -23,6 +25,8 @@ internal sealed interface Block {
     data class Bullet(val depth: Int, val runs: List<Run>) : Block
     data class Number(val depth: Int, val marker: String, val runs: List<Run>) : Block
     data class Quote(val runs: List<Run>) : Block
+    /** [rtl] is the table's own direction, null when no cell has a letter. */
+    data class Table(val header: List<List<Run>>, val rows: List<List<List<Run>>>, val rtl: Boolean?) : Block
     data object Rule : Block
 }
 
@@ -42,15 +46,27 @@ private val INLINE = Regex(
 private fun depthOf(indent: String) = indent.replace("\t", "  ").length / 2
 
 /** A block before its text is read into runs, and before headings are ranked. */
-private class Raw(val type: Char, var text: String = "", val level: Int = 0, val marker: String = "")
+private class Raw(val type: Char, var text: String = "", val level: Int = 0, val marker: String = "", val table: MdTable? = null)
 
 internal fun parseMarkdown(markdown: String): List<Block> {
     val raw = mutableListOf<Raw>()
     // The block a following line continues; a blank line or any other block closes it.
     var open: Raw? = null
-    for (line in visualsAsMarkdown(markdown.replace(Regex("\r\n?"), "\n")).split("\n")) {
+    var fenced = false
+    val lines = visualsAsMarkdown(markdown.replace(Regex("\r\n?"), "\n")).split("\n")
+    var index = 0
+    while (index < lines.size) {
+        val line = lines[index++]
         if (line.jsTrim().isEmpty()) {
             open = null
+            continue
+        }
+        if (line.trimStart().startsWith("```")) fenced = !fenced
+        val table = if (fenced) null else tableAt(lines, index - 1)
+        if (table != null) {
+            raw += Raw('t', table = table.first)
+            open = null
+            index = table.second
             continue
         }
         val next = HEADING.find(line)?.let { Raw('h', it.groupValues[2], level = it.groupValues[1].length) }
@@ -86,9 +102,15 @@ internal fun parseMarkdown(markdown: String): List<Block> {
             'b' -> Block.Bullet(block.level, parseInline(block.text.jsTrim()))
             'n' -> Block.Number(block.level, block.marker, parseInline(block.text.jsTrim()))
             'q' -> Block.Quote(parseInline(block.text.jsTrim()))
+            't' -> tableBlock(block.table!!)
             else -> Block.Paragraph(parseInline(block.text.jsTrim()))
         }
     }
+}
+
+private fun tableBlock(table: MdTable): Block.Table {
+    fun runs(cells: List<String>) = cells.map { parseInline(it) }
+    return Block.Table(runs(table.header), table.rows.map(::runs), table.rtl)
 }
 
 private fun parseInline(text: String, marks: Run = Run("")): List<Run> {
@@ -133,14 +155,27 @@ internal fun markdownToText(markdown: String): String {
             is Block.Heading -> block.runs.text()
             is Block.Paragraph -> block.runs.text()
             is Block.Quote -> block.runs.text()
+            is Block.Table -> tableText(block)
             Block.Rule -> ""
         }
+        if (block is Block.Table && line.isEmpty()) continue
         // The items of one list stay together; everything else is a paragraph of its own.
         if (out.isNotEmpty()) out.append(if (list && previous != null && previous::class == block::class) "\n" else "\n\n")
         out.append(line)
         previous = block
     }
     return out.toString()
+}
+
+/** Each row as a list of `header: cell` lines; a table with only a header is that one line. */
+private fun tableText(table: Block.Table): String {
+    val header = table.header.map { it.text() }
+    if (table.rows.isEmpty()) return header.filter { it.isNotEmpty() }.joinToString(" · ")
+    return table.rows.map { row ->
+        row.map { it.text() }.mapIndexedNotNull { c, cell ->
+            if (cell.isEmpty()) null else if (header[c].isEmpty()) cell else "${header[c]}: $cell"
+        }.mapIndexed { i, item -> if (i == 0) "• $item" else "  • $item" }.joinToString("\n")
+    }.filter { it.isNotEmpty() }.joinToString("\n")
 }
 
 internal fun escapeHtml(value: String) =
@@ -179,6 +214,14 @@ private fun listHtml(items: List<Block>): String {
     return html.toString()
 }
 
+/** A wide table scrolls inside its wrapper. One with no letter of its own has no `dir`: it takes the document's. */
+private fun tableHtml(table: Block.Table): String {
+    fun row(cells: List<List<Run>>, tag: String) = cells.joinToString("", "<tr>", "</tr>") { "<$tag dir=\"auto\">${runsHtml(it)}</$tag>" }
+    val direction = table.rtl?.let { " dir=\"${if (it) "rtl" else "ltr"}\"" } ?: ""
+    return "<div class=\"table-wrap\"><table$direction><thead>${row(table.header, "th")}</thead>" +
+        "<tbody>${table.rows.joinToString("") { row(it, "td") }}</tbody></table></div>"
+}
+
 /** HTML elements; the largest heading becomes `<h{topLevel}>`, under the page's own headings. */
 internal fun markdownToHtml(markdown: String, topLevel: Int): String {
     val out = mutableListOf<String>()
@@ -199,6 +242,7 @@ internal fun markdownToHtml(markdown: String, topLevel: Int): String {
             Block.Rule -> out += "<hr>"
             is Block.Quote -> out += "<blockquote>${runsHtml(block.runs)}</blockquote>"
             is Block.Paragraph -> out += "<p>${runsHtml(block.runs)}</p>"
+            is Block.Table -> out += tableHtml(block)
         }
         index++
     }

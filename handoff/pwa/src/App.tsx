@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { AlertTriangle, Check, Copy, HardDriveDownload, Mic, QrCode, RefreshCw, RotateCcw, Settings, Square, Trash2 } from 'lucide-react'
 
 import { InstallHint } from '~/components/install-hint'
-import { OutboxCard } from '~/components/outbox-card'
+import { OutboxCard, relativeTime } from '~/components/outbox-card'
 import { SettingsSheet } from '~/components/settings-sheet'
 import { VibeMark } from '~/components/vibe-mark'
 import { Badge } from '~/components/ui/badge'
@@ -63,12 +63,12 @@ export function App() {
 	if (!peer) return <Shell>{<UnpairedNotice />}</Shell>
 
 	const recording = phase === 'recording'
+	const failed = phase === 'failed' ? outbox.find((entry) => entry.id === activeId) : undefined
 	const busy = phase === 'sending'
 
 	// Recording is gated on the desktop being ready, and on having a language
 	// when the loaded model cannot detect one for itself.
 	const modelLoaded = capabilities?.modelLoaded ?? false
-	const maxBytes = capabilities?.maxAudioBytes ?? 0
 	const needsExplicitLang = !!capabilities && !capabilities.languageDetection && !lang
 	const ready = recordable && modelLoaded && !needsExplicitLang
 	const langSummary = lang ? languageLabel(lang) : 'Auto-detect'
@@ -177,9 +177,9 @@ export function App() {
 				</button>
 
 				<div className="mt-5 h-8 text-3xl font-semibold tabular-nums">{recording ? formatDuration(elapsed) : ''}</div>
-				{recording && sizeWarning && maxBytes > 0 && (
+				{recording && sizeWarning !== null && (
 					<p className="mt-1 text-center text-xs text-destructive">
-						Approaching your desktop's {formatSize(maxBytes)} limit — recording will stop there.
+						Approaching the {formatSize(sizeWarning)} limit — recording will stop there and send what it has.
 					</p>
 				)}
 				<p className="text-sm text-muted-foreground">{recording ? 'Keep this screen open.' : 'Tap to record, tap again to send.'}</p>
@@ -220,6 +220,12 @@ export function App() {
 									<span className="eyebrow text-destructive">{failure.code}</span>
 								</div>
 								<p className="text-sm">{failure.message}</p>
+								{/* Discard deletes this one, so say which when others wait too. */}
+								{failed && outbox.length > 1 && (
+									<p className="mt-1 text-xs text-muted-foreground">
+										Recording from {relativeTime(failed.createdAt)} · {formatSize(failed.size)}
+									</p>
+								)}
 							</div>
 						)}
 

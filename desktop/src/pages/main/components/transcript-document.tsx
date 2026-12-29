@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { logToFile } from '~/lib/recording-session'
 import { cn } from '~/lib/style'
 import { usePreferenceProvider } from '~/providers/preference'
 import { useSession } from '../session'
@@ -51,7 +52,11 @@ export default function TranscriptDocument({ job, options }: { job: Job; options
 	)
 
 	// Pressing Edit puts the caret in the text, so typing works at once and the mode is plain to see.
-	useEffect(() => pageRef.current?.querySelector<HTMLElement>('[data-live-host]')?.focus({ preventScroll: true }), [])
+	useEffect(() => {
+		// ponytail: diagnostic for a recording reported to end on Edit; drop once that is explained.
+		logToFile('info', `editing the transcript of job ${job.id} (${state.finals.length} lines)`)
+		pageRef.current?.querySelector<HTMLElement>('[data-live-host]')?.focus({ preventScroll: true })
+	}, [])
 
 	return (
 		<div className="transcript-editor h-full min-h-0 overflow-x-hidden overflow-y-auto">

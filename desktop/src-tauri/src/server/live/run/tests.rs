@@ -318,7 +318,8 @@ async fn push_error_pauses_and_resumes() {
 
     // The second session's clock starts 0.3 s into the recording.
     assert_eq!(transcript.finals, vec![segment(0, 30, "one"), segment(30, 60, "two")]);
-    assert!(transcript.complete, "the reaped session's audio went to the new one");
+    // The new session got the audio the old one never took, but not what it had yet to put into words.
+    assert!(!transcript.complete, "the recording is transcribed again");
     assert_eq!(states(&emitted), ["starting", "live", "paused", "live", "ended"]);
 }
 
@@ -331,7 +332,7 @@ async fn a_session_reaped_during_a_pause_is_replaced_quietly() {
         .extend([Ok("s1".to_string()), Ok("s2".to_string())]);
     fake.pushes.lock().unwrap().extend([
         Ok(update(vec![final_(0.0, 0.3, "before")])),
-        // Nothing came for 30 s while the recording was paused, and the server let the session go.
+        // Nothing came for a minute while the recording was paused, and the server let the session go.
         Err(refused(404, "no such live session")),
         Ok(update(vec![final_(0.0, 0.3, "after")])),
     ]);
@@ -369,6 +370,8 @@ async fn a_session_reaped_during_a_pause_is_replaced_quietly() {
     assert_eq!(transcript.finals, vec![segment(0, 30, "before"), segment(30, 60, "after")]);
     // Not trouble: no "paused" between the two sessions.
     assert_eq!(states(&emitted), ["starting", "live", "ended"]);
+    // But what the first session had heard and not yet put into words went with it.
+    assert!(!transcript.complete, "the recording is transcribed again");
 }
 
 #[tokio::test(start_paused = true)]

@@ -15,7 +15,7 @@ import {
 	hasSummary,
 	listTranscripts,
 	readTranscript,
-	renameTranscript,
+	renameEntry,
 	resolveProjectAudio,
 	TRANSCRIPTS_CHANGED_EVENT,
 	type TranscriptEntry,
@@ -28,6 +28,7 @@ import { UpdaterContext } from '~/providers/updater'
 import { Spinner } from '~/components/ui/spinner'
 import { useSession } from '../session'
 import RetranscribeDialog from './retranscribe-dialog'
+import TrashList from './trash-list'
 import { EdgeFade } from '~/components/edge-fade'
 import type { Job } from '../hooks/use-transcribe-queue'
 
@@ -200,6 +201,7 @@ function RecentRow({
 			return
 		}
 		const copy = await resolveProjectAudio(entry.path, record)
+		const hasAudio = !!copy || !!record.processedAudioFile
 		let sourceExists = false
 		try {
 			sourceExists = !!record.sourcePath && (await fs.exists(record.sourcePath))
@@ -207,10 +209,10 @@ function RecentRow({
 			console.warn('failed to check source file:', error)
 		}
 		if (sourceExists) {
-			setMenu({ sourcePath: record.sourcePath, sourceExists: true, hasAudio: !!copy })
+			setMenu({ sourcePath: record.sourcePath, sourceExists: true, hasAudio })
 			return
 		}
-		setMenu({ sourcePath: copy ?? (record.sourcePath || null), sourceExists: !!copy, hasAudio: !!copy })
+		setMenu({ sourcePath: copy ?? (record.sourcePath || null), sourceExists: !!copy, hasAudio })
 	}, [entry.path])
 
 	async function reveal() {
@@ -222,13 +224,11 @@ function RecentRow({
 	}
 
 	async function remove() {
-		const confirmed = await dialog.ask(m.deleteTranscriptBody({ name: entry.name }), {
+		const confirmed = await dialog.ask(m.deleteToTrashBody({ name: entry.name }), {
 			title: m.deleteTranscript(),
 			kind: 'warning',
 		})
-		if (!confirmed) return
-		await deleteTranscript(entry.path)
-		onDeleted()
+		if (confirmed && (await deleteTranscript(entry.path))) onDeleted()
 	}
 
 	/** Frees the disk the audio takes; the transcript, its summary and everything else stay. */
@@ -251,7 +251,8 @@ function RecentRow({
 		const next = draftName.trim()
 		setRenaming(false)
 		if (!next || next === entry.name) return
-		if (await renameTranscript(entry.path, next)) onRenamed()
+		// Through the queue when the project is open, or its job keeps reading the old folder.
+		if (await renameEntry(queue, entry.path, next)) onRenamed()
 	}
 
 	if (renaming) {
@@ -458,8 +459,11 @@ export default function RecentsSidebar() {
 		// The folder entry is the canonical project title. Older records may still contain the
 		// original media extension even though the sidebar and project folder do not.
 		const projectRecord = record.name === entry.name ? record : { ...record, name: entry.name }
-		// Resolved here rather than in the queue so `hydrate` stays synchronous.
-		queue.hydrate(projectRecord, entry.path, await resolveProjectAudio(entry.path, record))
+		// Resolved here rather than in the queue so `hydrate` stays synchronous. A processed copy the
+		// user deleted by hand leaves the recording itself to play.
+		const processed = await resolveProjectAudio(entry.path, record, record.processedAudioFile ?? '')
+		const played = processed ? projectRecord : { ...projectRecord, processedAudioFile: undefined }
+		queue.hydrate(played, entry.path, await resolveProjectAudio(entry.path, record))
 	}
 
 	return (
@@ -524,6 +528,8 @@ export default function RecentsSidebar() {
 					onChanged={refresh}
 				/>
 			)}
+
+			<TrashList projectsPath={preference.projectsPath} />
 
 			{/* Footer, ChatGPT-style: Settings row with a small update badge when one is waiting. */}
 			<div className="mt-auto border-t border-sidebar-border/70 p-2">

@@ -468,8 +468,6 @@
 	"savedProjects": "Lagrede prosjekter",
 	"deleteAllProjects": "Slett alle prosjekter",
 	"deleteAllProjectsInfo": "Fjerner {count} lagrede prosjekter fra prosjektmappen.",
-	"deleteAllProjectsBody": "Vil du slette alle {count} lagrede prosjekter? Transkripsjonene og lydkopiene deres blir fjernet. Dette kan ikke angres.",
-	"deleteAllProjectsDone": "Slettet {count} prosjekter",
 	"deleteAllProjectsFailed": "{count} prosjekter kunne ikke slettes",
 	"noProjectsYet": "Ingenting lagret ennå",
 	"resizeSidebar": "Endre bredden på sidefeltet",

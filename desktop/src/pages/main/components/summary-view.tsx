@@ -1,5 +1,4 @@
-import { ArrowUp, Sparkles, X } from 'lucide-react'
-import Markdown, { type Components } from 'react-markdown'
+import { ArrowUp, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { m } from '~/paraglide/messages.js'
 import { Button } from '~/components/ui/button'
@@ -10,33 +9,21 @@ import { usePreferenceProvider } from '~/providers/preference'
 import { useSession } from '../session'
 import type { Job } from '../hooks/use-transcribe-queue'
 import { textSizeClass, type TranscriptViewOptions } from '../hooks/use-transcript-view'
-import { parseVisual, tablesAsVisuals, visualKind } from '~/lib/visuals'
-import { VisualCard, VisualSkeleton } from './visual-card'
-
-/** A ```` ```dibe:… ```` block draws as a visual; one that doesn't parse is left out rather than shown raw. */
-const components: Components = {
-	pre({ node, children, ...rest }) {
-		const code = node?.children[0]
-		if (code?.type === 'element') {
-			const kind = visualKind(String((code.properties.className as string[] | undefined)?.[0] ?? ''))
-			if (kind) {
-				const visual = parseVisual(kind, code.children.map((child) => (child.type === 'text' ? child.value : '')).join(''))
-				return visual ? <VisualCard visual={visual} /> : null
-			}
-		}
-		return <pre {...rest}>{children}</pre>
-	},
-}
+import { summaryKey } from '../hooks/use-summaries'
+import { AddVisualDialog } from './add-visual-dialog'
+import { SummaryMarkdown } from './summary-markdown'
+import { AttachmentRow } from '~/components/attachment-row'
+import { SparkIcon } from '~/components/spark-icon'
 
 /**
- * Markdown with a blinking caret at the end while text is still arriving, or a chart skeleton while charts are.
- * Only rendered while the model writes, so the shimmer stops the moment the text is saved.
+ * Markdown with a caret at the end while text is still arriving. The text itself stays ink: the glow
+ * around its block is what says the model is writing.
  */
-function Streaming({ text, size, drawing = false }: { text: string; size: TranscriptViewOptions['textSize']; drawing?: boolean }) {
+function Streaming({ text, size }: { text: string; size: TranscriptViewOptions['textSize'] }) {
 	return (
-		<div className={cn('shimmer-text prose prose-neutral text-justify max-w-none dark:prose-invert', textSizeClass[size])}>
-			<Markdown components={components}>{tablesAsVisuals(text)}</Markdown>
-			{drawing ? <VisualSkeleton /> : <span aria-hidden className="ms-0.5 inline-block h-[1em] w-[2px] animate-pulse bg-foreground/60 align-text-bottom" />}
+		<div className={cn('prose prose-neutral text-justify max-w-none dark:prose-invert', textSizeClass[size])}>
+			<SummaryMarkdown text={text} />
+			<span aria-hidden className="ms-0.5 inline-block h-[1em] w-[2px] bg-foreground/60 align-text-bottom" />
 		</div>
 	)
 }
@@ -55,12 +42,14 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 	const inputRef = useRef<HTMLTextAreaElement>(null)
 	const scrollRef = useRef<HTMLDivElement>(null)
 
-	const summarizing = Boolean(summaries.pending[job.id])
-	const draft = summaries.drafts[job.id]
-	const progress = summaries.progress[job.id]
-	const error = summaries.errors[job.id]
-	const asking = Boolean(summaries.asking[job.id])
-	const answerDraft = summaries.answerDrafts[job.id]
+	// By project file: a summary still streaming shows here again after a visit to another project.
+	const key = summaryKey(job)
+	const summarizing = Boolean(summaries.pending[key])
+	const draft = summaries.drafts[key]
+	const progress = summaries.progress[key]
+	const error = summaries.errors[key]
+	const asking = Boolean(summaries.asking[key])
+	const answerDraft = summaries.answerDrafts[key]
 	const thread = job.thread ?? []
 	const canAsk = summaries.enabled && job.segments.length > 0
 
@@ -89,7 +78,7 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 					{summarizing && progress && progress.done < progress.total && (
 						<div className="mb-6 space-y-2">
 							<p className="flex items-center gap-2 text-sm text-muted-foreground">
-								<Spinner className="h-3.5 w-3.5" />
+								<SparkIcon className="h-3.5 w-3.5" />
 								{m.summarizeLoading()} · {m.summaryPart({ done: String(progress.done + 1), total: String(progress.total) })}
 							</p>
 							<div className="h-1 w-48 overflow-hidden rounded-full bg-muted-foreground/15">
@@ -101,25 +90,33 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 						</div>
 					)}
 
-					{summarizing && draft ? (
-						<Streaming text={draft} size={options.textSize} drawing={Boolean(summaries.visualizing[job.id])} />
-					) : job.summary ? (
-						// The models answer in markdown; render it rather than showing the syntax.
-						<div className={cn('prose prose-neutral text-justify max-w-none dark:prose-invert', textSizeClass[options.textSize])}>
-							<Markdown components={components}>{tablesAsVisuals(job.summary)}</Markdown>
-						</div>
-					) : summarizing ? (
-						<p className="flex items-center gap-2 text-sm text-muted-foreground">
-							<Spinner className="h-3.5 w-3.5" />
-							{m.summarizeLoading()}
-						</p>
-					) : error ? (
-						<p className="text-sm text-destructive">{error}</p>
-					) : null}
+					{/* What the model reads beside the transcript, for this summary and the questions under it. */}
+					{summaries.enabled && job.savedPath && <AttachmentRow recordPath={job.savedPath} platform={preference.ai.connection.platform} />}
+
+					{/* One card for the summary, so its glow can fade out (900ms) on the result instead of vanishing with the draft. */}
+					<div data-glow={summarizing ? 'on' : undefined} className="glow -mx-6 rounded-[22px] px-6 py-5 empty:hidden">
+						{summarizing && draft ? (
+							<Streaming text={draft} size={options.textSize} />
+						) : job.summary ? (
+							// The models answer in markdown; render it rather than showing the syntax.
+							<div className={cn('prose prose-neutral text-justify max-w-none dark:prose-invert', textSizeClass[options.textSize])}>
+								<SummaryMarkdown text={job.summary} />
+							</div>
+						) : summarizing ? (
+							<p className="flex items-center gap-2 text-sm text-muted-foreground">
+								<SparkIcon className="h-3.5 w-3.5" />
+								{m.summarizeLoading()}
+							</p>
+						) : error ? (
+							<p className="rounded-xl bg-error-surface px-4 py-2.5 text-sm text-foreground">{error}</p>
+						) : null}
+					</div>
+
+					{job.summary && !summarizing && summaries.enabled && <AddVisualDialog job={job} />}
 
 					{job.summary && summarizing && !draft && (
 						<p className="mt-6 flex items-center gap-2 text-sm text-muted-foreground">
-							<Spinner className="h-3.5 w-3.5" />
+							<SparkIcon className="h-3.5 w-3.5" />
 							{m.summarizeLoading()}
 						</p>
 					)}
@@ -132,7 +129,7 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 								{thread.map((entry, index) => (
 									<div key={index} className="group">
 										<div className="flex items-start gap-3">
-											<p className="flex-1 rounded-2xl bg-muted/60 px-4 py-2.5 text-sm text-foreground">{entry.question}</p>
+											<p className="flex-1 rounded-2xl bg-muted px-4 py-2.5 text-sm text-foreground">{entry.question}</p>
 											<button
 												type="button"
 												onClick={() => summaries.removeThreadEntry(job, index)}
@@ -141,22 +138,29 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 												<X className="h-3.5 w-3.5" />
 											</button>
 										</div>
-										<div className={cn('prose prose-neutral text-justify mt-3 max-w-none ps-1 dark:prose-invert', textSizeClass[options.textSize])}>
-											<Markdown components={components}>{tablesAsVisuals(entry.answer)}</Markdown>
+										<div
+											className={cn(
+												'prose prose-neutral text-justify mt-3 max-w-none ps-1 dark:prose-invert',
+												textSizeClass[options.textSize],
+											)}>
+											<SummaryMarkdown text={entry.answer} />
 										</div>
 									</div>
 								))}
 								{asking && (
 									<div>
-										{sent && <p className="mb-3 rounded-2xl bg-muted/60 px-4 py-2.5 text-sm text-foreground">{sent}</p>}
-										{answerDraft ? (
-											<Streaming text={answerDraft} size={options.textSize} />
-										) : (
-											<p className="flex items-center gap-2 text-sm text-muted-foreground">
-												<Spinner className="h-3.5 w-3.5" />
-												<Sparkles className="h-3.5 w-3.5" />
-											</p>
-										)}
+										{sent && <p className="mb-3 rounded-2xl bg-muted px-4 py-2.5 text-sm text-foreground">{sent}</p>}
+										{/* The answer being written is the one thing glowing on the screen. */}
+										<div data-glow={summarizing ? undefined : 'on'} className="glow -mx-4 rounded-[22px] px-4 py-3">
+											{answerDraft ? (
+												<Streaming text={answerDraft} size={options.textSize} />
+											) : (
+												<p className="flex items-center gap-2 text-sm text-muted-foreground">
+													<SparkIcon className="h-3.5 w-3.5" />
+													{m.summarizeLoading()}
+												</p>
+											)}
+										</div>
 									</div>
 								)}
 							</div>
@@ -168,15 +172,14 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 
 			{canAsk && (
 				// Floats over the end of the page like a chat box, so the question is always one keystroke away.
-				<div
-					dir={preference.textAreaDirection}
-					className="pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-8 pb-5">
+				<div dir={preference.textAreaDirection} className="pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-8 pb-5">
 					<form
 						onSubmit={(event) => {
 							event.preventDefault()
 							send()
 						}}
-						className="pointer-events-auto mx-auto flex w-[calc(100%-4rem)] max-w-[calc(86ch-4rem)] items-end gap-2 rounded-2xl border border-primary-strong/25 bg-card px-3 py-2 shadow-[0_2px_8px_rgb(0_0_0/0.05)] xl:max-w-[calc(96ch-4rem)]">
+						// A floating bar over the page: frosted glass, and a pill (radius = half its one-line height).
+						className="glass-strong pointer-events-auto mx-auto flex w-[calc(100%-4rem)] max-w-[calc(86ch-4rem)] items-end gap-2 rounded-[22px] border py-2 ps-4 pe-2 xl:max-w-[calc(96ch-4rem)]">
 						<textarea
 							ref={inputRef}
 							value={question}
@@ -189,10 +192,11 @@ export default function SummaryView({ job, options }: { job: Job; options: Trans
 							}}
 							rows={1}
 							placeholder={m.askPlaceholder()}
-							className="max-h-32 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground/70"
+							className="max-h-32 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground"
 						/>
 						<Button
 							type="submit"
+							variant="dark"
 							size="iconSm"
 							className="h-7 w-7 shrink-0 rounded-full"
 							disabled={!question.trim() || asking}

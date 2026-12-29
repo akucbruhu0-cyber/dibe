@@ -175,12 +175,30 @@ describe('LiveTranscript', () => {
 		expect(lines()[0].textContent).toContain(MIXED)
 	})
 
-	it('greys the partial line only', () => {
+	it('marks the newest heard word, on the partial line only', () => {
 		render(<LiveTranscript live={twoLines} />)
 
 		const [finalLine, partialLine] = lines()
-		expect(partialLine.classList.contains('text-muted-foreground')).toBe(true)
-		expect(finalLine.classList.contains('text-muted-foreground')).toBe(false)
+		// The newest word still being heard wears the glow; a settled line wears none.
+		expect(partialLine.querySelectorAll('.word-now')).toHaveLength(1)
+		expect(finalLine.querySelector('.word-now')).toBeNull()
+	})
+
+	it('glows the newest word of a heard line when nothing is still forming, never a trailing mark', () => {
+		const first = { start: 0, stop: 150, text: 'שלום' }
+		const { rerender } = render(<LiveTranscript live={view({ finals: [first] })} />)
+
+		rerender(<LiveTranscript live={view({ finals: [first, { start: 150, stop: 300, text: 'מה שלומך ...' }] })} />)
+		expect(lines()[1].querySelector('.word-now')?.textContent).toBe('שלומך')
+		expect(document.querySelectorAll('.word-now')).toHaveLength(1)
+
+		rerender(
+			<LiveTranscript
+				live={view({ finals: [first, { start: 150, stop: 300, text: 'מה שלומך ...' }], partial: { start: 300, stop: 400, text: 'טוב …' } })}
+			/>,
+		)
+		expect(lines()[2].querySelector('.word-now')?.textContent).toBe('טוב')
+		expect(document.querySelectorAll('.word-now')).toHaveLength(1)
 	})
 
 	it('has exactly one status region, and the lines are not one', () => {
@@ -193,7 +211,7 @@ describe('LiveTranscript', () => {
 	})
 
 	it('animates the settling final and the recording dot, unless motion is reduced', () => {
-		const animated = /live-settle|live-pulse|transition|animate-/
+		const animated = /word-in|data-pulse|transition|animate-/
 		const { unmount } = render(<LiveTranscript live={twoLines} />)
 		expect(document.body.innerHTML).toMatch(animated)
 		unmount()
@@ -201,6 +219,45 @@ describe('LiveTranscript', () => {
 		reduceMotion(true)
 		render(<LiveTranscript live={twoLines} />)
 		expect(document.body.innerHTML).not.toMatch(animated)
+	})
+
+	/** Lines that arrive after the view opened, and how many of their words are set to rise in. */
+	function risingAfter(added: number, visibility: DocumentVisibilityState) {
+		const spy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(visibility)
+		const finals = Array.from({ length: added + 1 }, (_, i) => ({ start: i * 100, stop: i * 100 + 90, text: `שורה מספר ${i}` }))
+		const { rerender } = render(<LiveTranscript live={view({ finals: finals.slice(0, 1) })} />)
+		rerender(<LiveTranscript live={view({ finals })} />)
+		const rising = document.querySelectorAll('.word-in').length
+		spy.mockRestore()
+		return rising
+	}
+
+	it('rises a freshly heard line in while the window is shown', () => {
+		expect(risingAfter(1, 'visible')).toBeGreaterThan(0)
+	})
+
+	it('queues no word animations while the window is hidden', () => {
+		expect(risingAfter(1, 'hidden')).toBe(0)
+	})
+
+	it('shows a backlog at once instead of replaying it', () => {
+		expect(risingAfter(20, 'visible')).toBe(0)
+	})
+
+	/** The words set to rise in among the finals, once `final` takes the place of the partial. */
+	function risingWhenSettled(final: { start: number; stop: number; text: string }) {
+		const heard = { start: 0, stop: 200, text: 'אחת שתיים שלוש' }
+		const { rerender } = render(<LiveTranscript live={view({ partial: heard })} />)
+		rerender(<LiveTranscript live={view({ finals: [final] })} />)
+		return [...document.querySelectorAll('[data-live-host] .word-in')].map((word) => word.textContent)
+	}
+
+	it('does not rise in again the words the partial already showed', () => {
+		expect(risingWhenSettled({ start: 0, stop: 250, text: 'אחת, שתיים שלוש ארבע' })).toEqual(['ארבע'])
+	})
+
+	it('rises in a final that begins after what the partial covered', () => {
+		expect(risingWhenSettled({ start: 300, stop: 400, text: 'משפט חדש' })).toEqual(['משפט', 'חדש'])
 	})
 
 	it('mentions the lag only past 5 seconds', () => {
@@ -261,7 +318,7 @@ describe('LiveTranscript', () => {
 		render(<LiveTranscript live={twoLines} paused />)
 
 		expect(screen.getByRole('status').textContent).toContain(m.recordingPausedNow())
-		expect(document.querySelector('.live-pulse')).toBeNull()
+		expect(document.querySelector('[data-pulse]')).toBeNull()
 	})
 
 	it('says a paused live transcription leaves the recording going, and retries it', async () => {

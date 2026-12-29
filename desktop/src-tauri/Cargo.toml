@@ -43,7 +43,6 @@ tokio-util = { version = "0.7", features = ["codec", "io"] }
 bytes = "1"
 # Verify downloaded models against the catalog hash
 sha2 = "0.10"
-once_cell = "1.21.3"
 serde = { version = "^1.0.228", features = ["derive"] }
 url = "2.5.8"
 showfile = "0.1.1"
@@ -67,12 +66,13 @@ tracing = { version = "0.1.44", features = ["log"] }
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter", "json"] }
 glob = "0.3.3"
+# The custom ffmpeg command, split the way a shell would
+shlex = "1.3"
 # Watch app_config.json for edits made outside the app
 notify = "8"
 
 chrono = "0.4.43"
 crash-handler = "0.7.0"
-urlencoding = "2.1.3"
 bytemuck = "1.24.0"
 which = "8"
 enigo = "0.3"

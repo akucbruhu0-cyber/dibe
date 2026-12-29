@@ -97,20 +97,16 @@ class AiClientTest {
             thread = listOf(AiThreadEntry("q1", "a1"), AiThreadEntry("q2", "a2")),
         )
         assertEquals(
-            "Answer the question about this transcript in Hebrew, using markdown. Be direct and specific; quote the transcript where it helps. If the transcript does not say, say so." +
-                "\n\n" + VisualPass.ASK.replace("{language}", "Hebrew") +
-                "\n\nTranscript:\n\"\"\"\n[Dana] hi\nthere\n\n\"\"\"" +
+            "Transcript:\n\"\"\"\n[Dana] hi\nthere\n\n\"\"\"" +
                 "\n\nEarlier questions:\nQ: q1\nA: a1\n\nQ: q2\nA: a2" +
                 "\n\nQuestion: why?",
-            askPrompt(record, "  why? ", 65_536, "Hebrew", "Speaker"),
+            askPrompt(record, "  why? ", 65_536, "Speaker"),
         )
         // Too long for the context: the summary stands in for it.
         val long = record.copy(segments = List(500) { Segment(0, 1, "x".repeat(40)) }, thread = null)
         assertEquals(
-            "Answer the question about this transcript in English, using markdown. Be direct and specific; quote the transcript where it helps. If the transcript does not say, say so." +
-                "\n\n" + VisualPass.ASK.replace("{language}", "English") +
-                "\n\nTranscript (summary):\n\"\"\"\nthe summary\n\"\"\"\n\nQuestion: q",
-            askPrompt(long, "q", 8_192, "English", "Speaker"),
+            "Transcript (summary):\n\"\"\"\nthe summary\n\"\"\"\n\nQuestion: q",
+            askPrompt(long, "q", 8_192, "Speaker"),
         )
     }
 
@@ -139,7 +135,7 @@ class AiClientTest {
     @Test
     fun openAiCompatibleRequestAndAnswer() = runTest {
         val requests = mutableListOf<Pair<Map<String, String>, String>>()
-        val base = serve(200, """{"choices":[{"message":{"content":"  ## סיכום  "}}]}""", requests)
+        val base = serve(200, """{"choices":[{"message":{"content":"<!-- visuals: table 1, bar 1, pie 1, flow 1, timeline 1, tree 1 -->\n  ## סיכום  "}}]}""", requests)
         val settings = AiSettings(platform = AiPlatform.OPENAI, openaiBaseUrl = base, openaiApiKey = "k", contextTokens = 4096)
         val record = TranscriptRecord(name = "n", sourcePath = "", createdAt = "", segments = listOf(Segment(0, 1, "שלום")))
         assertEquals("## סיכום", AiClient().summarize(record, settings, "Hebrew"))
@@ -150,8 +146,61 @@ class AiClientTest {
         assertEquals("gpt-5.6-luna", sent.string("model"))
         assertEquals(1024, sent["max_tokens"]!!.jsonPrimitive.int)
         assertEquals("false", sent["stream"]!!.jsonPrimitive.content)
-        val prompt = (sent["messages"] as JsonArray)[0].jsonObject.string("content")
-        assertEquals(fillPrompt(AiPresets.prompt("summary"), transcript = "שלום\n", language = "Hebrew", speakers = ""), prompt)
+        val messages = sent["messages"] as JsonArray
+        assertEquals("system", messages[0].jsonObject.string("role"))
+        assertEquals(Prompts.summarySystem("Hebrew", withVisuals = true), messages[0].jsonObject.string("content"))
+        assertEquals("user", messages[1].jsonObject.string("role"))
+        assertEquals(fillPrompt(AiPresets.prompt("summary"), transcript = "שלום\n", language = "Hebrew", speakers = ""), messages[1].jsonObject.string("content"))
+    }
+
+    /** Every request a summary of a transcript too long for one request sends, as (system, prompt). */
+    private suspend fun summaryRequests(preset: String): List<Pair<String, String>> {
+        val requests = mutableListOf<Pair<Map<String, String>, String>>()
+        val base = serve(200, """{"choices":[{"message":{"content":"part"}}]}""", requests)
+        val settings = AiSettings(platform = AiPlatform.OPENAI, openaiBaseUrl = base, openaiApiKey = "k", contextTokens = 4096, preset = preset)
+        val record = TranscriptRecord(name = "n", sourcePath = "", createdAt = "", segments = List(300) { Segment(0, 1, "x".repeat(40)) })
+        AiClient().summarize(record, settings, "Hebrew")
+        server?.stop(0)
+        server = null
+        return requests.map { request ->
+            val messages = Json.parseToJsonElement(request.second).jsonObject["messages"] as JsonArray
+            messages[0].jsonObject.string("content") to messages[1].jsonObject.string("content")
+        }
+    }
+
+    @Test
+    fun partsGetThePartRules_onlyTheFinalRequestScoresVisuals_neverATranslation() = runTest {
+        val summary = summaryRequests("summary")
+        assertTrue(summary.size > 2)
+        assertTrue(summary.dropLast(1).all { it.first == Prompts.partSystem("Hebrew") })
+        assertEquals(Prompts.summarySystem("Hebrew", withVisuals = true), summary.last().first)
+        assertTrue(summary.all { it.second.startsWith(AiPresets.prompt("summary").take(60)) })
+        val translation = summaryRequests("translate")
+        assertEquals(Prompts.summarySystem("Hebrew", withVisuals = false), translation.last().first)
+        // Every piece fits the context beside the longest system message it could travel with.
+        assertTrue(summary.all { AiClient.utf8Bytes(it.first + it.second) <= inputBudgetBytes(4096) })
+    }
+
+    @Test
+    fun claudeAndOllamaCarryTheSystemTheirOwnWay_andNoneWhenOmitted() = runTest {
+        val requests = mutableListOf<Pair<Map<String, String>, String>>()
+        val base = serve(200, """{"response":"ok","content":[{"text":"ok"}],"choices":[{"message":{"content":"ok"}}]}""", requests)
+        val record = TranscriptRecord(name = "n", sourcePath = "", createdAt = "", segments = listOf(Segment(0, 1, "hi")))
+        val claude = AiClient(claudeUrl = "${base}messages")
+        claude.ask(record, "q", AiSettings(platform = AiPlatform.CLAUDE, claudeApiKey = "k"), "English")
+        val sent = Json.parseToJsonElement(requests.last().second).jsonObject
+        assertEquals(Prompts.askSystem("English"), sent.string("system"))
+        assertEquals(listOf("user"), sent["messages"]!!.jsonArray.map { it.jsonObject.string("role") })
+        claude.test(AiSettings(platform = AiPlatform.CLAUDE, claudeApiKey = "k"))
+        assertTrue("system" !in Json.parseToJsonElement(requests.last().second).jsonObject)
+
+        val ollama = AiSettings(platform = AiPlatform.OLLAMA, ollamaBaseUrl = base.removeSuffix("v1/"))
+        claude.ask(record, "q", ollama, "English")
+        assertEquals(Prompts.askSystem("English"), Json.parseToJsonElement(requests.last().second).jsonObject.string("system"))
+        claude.test(ollama)
+        assertTrue("system" !in Json.parseToJsonElement(requests.last().second).jsonObject)
+        claude.test(AiSettings(platform = AiPlatform.OPENAI, openaiBaseUrl = base, openaiApiKey = "k"))
+        assertEquals(1, Json.parseToJsonElement(requests.last().second).jsonObject["messages"]!!.jsonArray.size)
     }
 
     @Test

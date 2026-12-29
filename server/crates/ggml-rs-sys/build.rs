@@ -7,7 +7,9 @@ fn main() {
     let include_dir = root.join("libs/include");
     // GGML_LIB_DIR lets a cross build (Android) link its own libraries without touching libs/lib.
     println!("cargo:rerun-if-env-changed=GGML_LIB_DIR");
-    let lib_dir = env::var_os("GGML_LIB_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("libs/lib"));
+    let lib_dir = env::var_os("GGML_LIB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("libs/lib"));
     let wrapper = manifest_dir.join("wrapper.h");
 
     for path in [&wrapper, &include_dir, &lib_dir] {

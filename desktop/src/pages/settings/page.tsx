@@ -1,28 +1,14 @@
 import { ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { m } from '~/paraglide/messages.js'
-import {
-	ArrowLeft,
-	ArrowUpRight,
-	Bot,
-	Cpu,
-	Globe,
-	Keyboard,
-	Mic,
-	ShieldCheck,
-	SlidersHorizontal,
-	Smartphone,
-	Sparkles,
-	Terminal,
-	Wrench,
-	X,
-} from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, AudioLines, Cpu, Globe, Keyboard, Mic, ShieldCheck, SlidersHorizontal, Smartphone, Terminal, Wrench, X } from 'lucide-react'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import * as config from '~/lib/config'
 import { Tooltip, TooltipContent, TooltipTrigger } from '~/components/ui/tooltip'
 import { ModifyState } from '~/lib/types'
 import { viewModel } from './view-model'
 import { Button } from '~/components/ui/button'
+import { UpdateCheckButton } from './update-check-button'
 import { AdvancedSection } from './sections/advanced'
 import { AutoExportSection } from './sections/auto-export'
 import { ApiSection } from './sections/api'
@@ -38,6 +24,7 @@ import { TranscriptionSection } from './sections/transcription'
 import { TuningSection } from './sections/tuning'
 import { WhisperOptionsSection } from './sections/whisper-options'
 import { AudioProcessingSection } from './sections/audio-processing'
+import { SparkIcon } from '~/components/spark-icon'
 
 interface SettingsPageProps {
 	setVisible: ModifyState<boolean>
@@ -67,13 +54,13 @@ export default function SettingsPage({ setVisible, scrollTo }: SettingsPageProps
 		],
 		[
 			{ id: 'transcription', label: m.transcription(), icon: <SlidersHorizontal className="h-4 w-4" /> },
-			{ id: 'models', label: m.navModels(), icon: <Bot className="h-4 w-4" /> },
+			{ id: 'models', label: m.navModels(), icon: <AudioLines className="h-4 w-4" /> },
 			{ id: 'tuning', label: m.navTuning(), icon: <Cpu className="h-4 w-4" /> },
 		],
 		[
 			{ id: 'recording', label: m.recordingSettings(), icon: <Mic className="h-4 w-4" /> },
 			{ id: 'dictation', label: m.navDictation(), icon: <Keyboard className="h-4 w-4" /> },
-			{ id: 'ai', label: m.aiSection(), icon: <Sparkles className="h-4 w-4" /> },
+			{ id: 'ai', label: m.aiSection(), icon: <SparkIcon className="h-4 w-4" /> },
 			{ id: 'phone', label: m.phone(), icon: <Smartphone className="h-4 w-4" /> },
 		],
 		[
@@ -161,7 +148,9 @@ export default function SettingsPage({ setVisible, scrollTo }: SettingsPageProps
 												? 'bg-primary text-primary-foreground'
 												: 'text-muted-foreground hover:bg-hover-fill hover:text-foreground'
 										}`}>
-										<span className={activeSection === section.id ? 'text-primary-foreground' : 'text-muted-foreground'}>{section.icon}</span>
+										<span className={activeSection === section.id ? 'text-primary-foreground' : 'text-muted-foreground'}>
+											{section.icon}
+										</span>
 										<span className="truncate">{section.label}</span>
 									</button>
 								))}
@@ -170,6 +159,7 @@ export default function SettingsPage({ setVisible, scrollTo }: SettingsPageProps
 					</nav>
 					{/* The version is also the way into its own release notes — one line, not two affordances. */}
 					<div className="mt-2 border-t border-border/55 pt-3">
+						<UpdateCheckButton />
 						<Tooltip>
 							<TooltipTrigger asChild>
 								<button

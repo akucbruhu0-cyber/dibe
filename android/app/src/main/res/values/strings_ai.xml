@@ -11,7 +11,20 @@
     <string name="settings_ai_model_local">Local</string>
     <string name="settings_ai_model_low_cost">Lowest cost</string>
     <string name="settings_ai_key_video">How do I get a free key? (video, Hebrew)</string>
-    <string name="visual_drawing">Drawing charts…</string>
     <string name="visual_back">Back</string>
     <string name="visual_start_over">Start over</string>
+    <string name="add_visual">Add a chart</string>
+    <string name="add_visual_title">Add a chart to the summary</string>
+    <string name="add_visual_kind">Kind</string>
+    <string name="visual_kind_table">Table</string>
+    <string name="visual_kind_bar">Bar chart</string>
+    <string name="visual_kind_pie">Pie chart</string>
+    <string name="visual_kind_flow">Flow</string>
+    <string name="visual_kind_timeline">Timeline</string>
+    <string name="visual_kind_tree">Decision tree</string>
+    <string name="add_visual_request">What should it show?</string>
+    <string name="add_visual_placeholder">For example: the budget of each department</string>
+    <string name="add_visual_create">Add</string>
+    <string name="add_visual_no_data">The recording has no data that fits this kind of chart</string>
+    <string name="add_visual_failed">Could not add the chart</string>
 </resources>

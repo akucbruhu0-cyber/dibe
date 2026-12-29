@@ -54,10 +54,10 @@ function BackToLive() {
 			onClick={showLive}
 			disabled={recording.isFinishing}
 			className="absolute inset-x-0 top-16 z-20 mx-auto flex w-fit cursor-pointer items-center gap-2 glass rounded-full border px-3.5 py-1.5 text-[13px] font-medium text-foreground hover:bg-card">
-			<span aria-hidden className="h-2 w-2 rounded-full bg-red-500" />
+			<span aria-hidden data-pulse="" className="live-dot h-2 w-2" />
 			<Mic aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
 			{m.backToLive()}
-			<bdi dir="ltr" className="font-mono text-[12px] tabular-nums text-muted-foreground">
+			<bdi dir="ltr" className="font-mono text-[12px] tabular-nums text-live">
 				{elapsed}
 			</bdi>
 		</button>
@@ -99,7 +99,7 @@ function MainContent() {
 						animate={{ opacity: 1 }}
 						exit={{ opacity: 0 }}
 						transition={{ duration: 0.15, ease: 'easeOut' }}
-						className="pointer-events-none absolute inset-3 rounded-[1.25rem] border-2 border-dashed border-primary-strong/40 bg-card/60 backdrop-blur-[2px]">
+						className="pointer-events-none absolute inset-3 rounded-[22px] border-2 border-dashed border-primary-strong/40 bg-card/60 backdrop-blur-[2px]">
 						<div className="flex h-full items-center justify-center">
 							<p className="text-sm font-medium text-muted-foreground">{m.dropToAddToQueue()}</p>
 						</div>

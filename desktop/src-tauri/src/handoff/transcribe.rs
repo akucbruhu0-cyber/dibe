@@ -16,6 +16,7 @@ const CONFIG_KEY_MODEL_PATH: &str = "model.path";
 const CONFIG_KEY_GPU_DEVICE: &str = "model.gpuDevice";
 const CONFIG_KEY_NO_GPU: &str = "model.noGpu";
 const CONFIG_KEY_UNLOAD_TIMEOUT_MINUTES: &str = "model.unloadTimeoutMinutes";
+const CONFIG_KEY_FFMPEG_OPTIONS: &str = "transcription.ffmpegOptions";
 
 /// Display name for a phone transcription in Recents.
 const PHONE_TRANSCRIPT_NAME: &str = "Phone recording";
@@ -64,7 +65,7 @@ impl HandoffHandler {
 
         // The recording exists nowhere but the phone until this point, so it is
         // kept like any other DIBE recording rather than deleted after use.
-        let (audio_path, _audio_bytes) = receive_audio(recv, header.filename.as_deref()).await?;
+        let (audio_path, _audio_bytes) = receive_audio(&self.app_handle, recv, header.filename.as_deref()).await?;
         let saved_path = audio_path.to_string_lossy().to_string();
         tracing::info!("handoff saved phone recording to {}", saved_path);
 
@@ -73,8 +74,7 @@ impl HandoffHandler {
         // Only a truncated or rejected transfer is deleted, inside `receive_audio`.
         self.transcribe(send, &audio_path, header, saved_path.clone(), stats).await?;
 
-        // The frontend decides whether to keep it — it owns the
-        // `transcription.saveTranscripts` preference.
+        // The frontend makes a project of it, and only then is the file forgotten.
         if let Some(completion) = stats.completion.take() {
             self.emit_done(completion);
         }
@@ -136,7 +136,7 @@ impl HandoffHandler {
             .map_err(|error| TransferError::new("invalid_request", format!("{error:#}")))?;
         let vad_model = required_vad_model(metadata.capabilities.requires_vad, &models_folder)?;
 
-        let options = crate::cmd::TranscribeOptions {
+        let mut options = crate::cmd::TranscribeOptions {
             path: audio_path.to_string_lossy().to_string(),
             lang: header.lang.clone(),
             verbose: None,
@@ -155,9 +155,15 @@ impl HandoffHandler {
             diarize_model: None,
             stable_timestamps: None,
             vad_model,
+            normalize_loudness: Some(settings.normalize_loudness),
+            ffmpeg_command: settings.ffmpeg_command,
+            keep_processed: None, // Read by the `transcribe` command; here it is always kept.
         };
 
         let start = std::time::Instant::now();
+        let processed = crate::cmd::transcribe::prepare_audio(&mut options)
+            .await
+            .map_err(|error| TransferError::new(&error.code, error.message))?;
         let stream = match crate::server::ServerProcess::transcribe_stream(&client, &base_url, &options).await {
             Ok(stream) => stream,
             Err(error) => return Err(server_transfer_error(&server_state, error).await),
@@ -237,6 +243,7 @@ impl HandoffHandler {
             segments,
             language: header.lang.clone(),
             model_path: Some(settings.path.clone()),
+            processed_path: processed.map(crate::cmd::transcribe::ProcessedAudio::keep),
         });
 
         write_event(
@@ -266,6 +273,8 @@ pub(super) struct ModelSettings {
     gpu_device: Option<i32>,
     unload_timeout_minutes: u32,
     no_gpu: bool,
+    normalize_loudness: bool,
+    ffmpeg_command: Option<String>,
 }
 
 /// Read the user's model selection out of `app_config.json`.
@@ -302,12 +311,17 @@ pub(super) fn model_settings(app_handle: &tauri::AppHandle) -> Option<ModelSetti
         .and_then(|value| value.as_u64())
         .map(|value| value as u32)
         .unwrap_or(DEFAULT_UNLOAD_TIMEOUT_MINUTES);
+    let ffmpeg_options = store.get(CONFIG_KEY_FFMPEG_OPTIONS).unwrap_or_default();
+    let normalize_loudness = ffmpeg_options["normalize_loudness"].as_bool().unwrap_or(false);
+    let ffmpeg_command = ffmpeg_options["custom_command"].as_str().map(str::to_string);
 
     Some(ModelSettings {
         path,
         gpu_device,
         unload_timeout_minutes,
         no_gpu,
+        normalize_loudness,
+        ffmpeg_command,
     })
 }
 

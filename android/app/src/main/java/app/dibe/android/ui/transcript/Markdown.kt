@@ -39,8 +39,9 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.dibe.android.R
+import app.dibe.android.data.AiThreadEntry
 
-/** The small markdown subset the AI providers answer in: headings, lists, checklists, quotes, code, bold, italic. */
+/** The small markdown subset the AI providers answer in: headings, lists, checklists, quotes, tables, code, bold, italic. */
 sealed interface MdBlock {
     data class Heading(val level: Int, val text: AnnotatedString) : MdBlock
     data class Paragraph(val text: AnnotatedString) : MdBlock
@@ -48,10 +49,30 @@ sealed interface MdBlock {
     data class Item(val text: AnnotatedString, val depth: Int, val marker: String, val checked: Boolean? = null) : MdBlock
     data class Quote(val text: AnnotatedString) : MdBlock
     data class Code(val text: String) : MdBlock
+    /** [rtl] is the table's own direction, null when no cell has a letter. */
+    data class Table(val header: List<AnnotatedString>, val rows: List<List<AnnotatedString>>, val rtl: Boolean?) : MdBlock
     /** A ```` ```dibe:… ```` block that parsed; one that didn't is dropped rather than shown raw. */
     data class Graphic(val visual: Visual) : MdBlock
     data object Rule : MdBlock
 }
+
+/** The block's runs of text, one for each [Text] that shows it and in that order. Drawings and rules have none. */
+private fun MdBlock.texts(): List<AnnotatedString> = when (this) {
+    is MdBlock.Heading -> listOf(text)
+    is MdBlock.Paragraph -> listOf(text)
+    is MdBlock.Item -> listOf(text)
+    is MdBlock.Quote -> listOf(text)
+    is MdBlock.Code -> listOf(AnnotatedString(text))
+    is MdBlock.Table -> header + rows.flatten()
+    is MdBlock.Graphic, MdBlock.Rule -> emptyList()
+}
+
+/** What [MarkdownText] shows of [markdown], without its syntax: what find searches. */
+internal fun markdownTexts(markdown: String): List<String> = parseMarkdown(markdown).flatMap { block -> block.texts().map { it.text } }
+
+/** The summary pane's texts in reading order: the summary, then each question and its answer. */
+internal fun summaryTexts(summary: String?, thread: List<AiThreadEntry>): List<String> =
+    markdownTexts(summary.orEmpty()) + thread.flatMap { listOf(it.question) + markdownTexts(it.answer) }
 
 private val headingLine = Regex("""^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$""")
 private val taskLine = Regex("""^(\s*)[-*+]\s+\[([ xX])]\s+(.*)$""")
@@ -74,7 +95,7 @@ fun parseMarkdown(source: String, code: SpanStyle = PlainCode): List<MdBlock> {
         blocks += MdBlock.Paragraph(inlineMarkdown(paragraph.joinToString(" "), code))
         paragraph.clear()
     }
-    val lines = tablesAsVisuals(source.replace("\r\n", "\n")).lines()
+    val lines = legacyTables(source.replace("\r\n", "\n")).lines()
     var i = 0
     while (i < lines.size) {
         val line = lines[i++]
@@ -89,6 +110,15 @@ fun parseMarkdown(source: String, code: SpanStyle = PlainCode): List<MdBlock> {
             continue
         }
         if (line.isBlank()) { flush(); continue }
+        val table = tableAt(lines, i - 1)
+        if (table != null) {
+            flush()
+            val (found, end) = table
+            fun styled(cells: List<String>) = cells.map { inlineMarkdown(it, code) }
+            blocks += MdBlock.Table(styled(found.header), found.rows.map(::styled), found.rtl)
+            i = end
+            continue
+        }
         if (ruleLine.matches(line)) { flush(); blocks += MdBlock.Rule; continue }
         val block: MdBlock? = headingLine.matchEntire(line)?.let {
             MdBlock.Heading(it.groupValues[1].length, inlineMarkdown(it.groupValues[2], code))
@@ -183,15 +213,19 @@ private fun closingStar(s: String, from: Int): Int {
     return -1
 }
 
+/** [find] marks the matches; this text's first run is number [firstText] among those it searched. */
 @Composable
-fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
+internal fun MarkdownText(markdown: String, modifier: Modifier = Modifier, find: FindHighlights? = null, firstText: Int = 0) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = colors.surfaceContainer)
     val blocks = remember(markdown, codeStyle) { parseMarkdown(markdown, codeStyle) }
     val body = type.bodyLarge.copy(textDirection = TextDirection.Content, textAlign = TextAlign.Justify)
     Column(modifier) {
+        var next = firstText
         blocks.forEachIndexed { index, block ->
+            val at = next
+            next += block.texts().size
             val previous = blocks.getOrNull(index - 1)
             val gap = when {
                 index == 0 -> 0
@@ -201,8 +235,8 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
             }
             val spaced = Modifier.padding(top = gap.dp)
             when (block) {
-                is MdBlock.Heading -> Text(
-                    block.text,
+                is MdBlock.Heading -> FindText(
+                    block.text, at, find,
                     spaced.semantics { heading() },
                     style = when (block.level) {
                         1 -> type.titleLarge
@@ -210,7 +244,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
                         else -> type.titleSmall
                     }.copy(textDirection = TextDirection.Content),
                 )
-                is MdBlock.Paragraph -> Text(block.text, spaced, style = body)
+                is MdBlock.Paragraph -> FindText(block.text, at, find, spaced, style = body)
                 is MdBlock.Item -> Row(spaced.padding(start = (block.depth * 18).dp)) {
                     if (block.checked != null) {
                         Icon(
@@ -222,14 +256,14 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
                     } else {
                         Text(block.marker, Modifier.widthIn(min = 22.dp), style = body, color = colors.onSurfaceVariant)
                     }
-                    Text(block.text, style = body)
+                    FindText(block.text, at, find, style = body)
                 }
                 is MdBlock.Quote -> Row(spaced.height(IntrinsicSize.Min)) {
                     Box(Modifier.width(3.dp).fillMaxHeight().clip(MaterialTheme.shapes.extraSmall).background(colors.outline))
-                    Text(block.text, Modifier.padding(start = 12.dp), style = body, color = colors.onSurfaceVariant)
+                    FindText(block.text, at, find, Modifier.padding(start = 12.dp), style = body, color = colors.onSurfaceVariant)
                 }
-                is MdBlock.Code -> Text(
-                    block.text,
+                is MdBlock.Code -> FindText(
+                    AnnotatedString(block.text), at, find,
                     spaced
                         .fillMaxWidth()
                         .clip(MaterialTheme.shapes.extraSmall)
@@ -238,6 +272,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
                         .padding(12.dp),
                     style = type.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 )
+                is MdBlock.Table -> TableView(block, spaced.fillMaxWidth(), find, at)
                 is MdBlock.Graphic -> VisualCard(block.visual, spaced.padding(vertical = 4.dp))
                 MdBlock.Rule -> HorizontalDivider(spaced.padding(vertical = 4.dp), color = colors.outlineVariant)
             }

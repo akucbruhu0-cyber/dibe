@@ -468,8 +468,6 @@
 	"savedProjects": "Projectes desats",
 	"deleteAllProjects": "Elimina tots els projectes",
 	"deleteAllProjectsInfo": "Elimina {count} projecte(s) desat(s) de la carpeta de projectes.",
-	"deleteAllProjectsBody": "Vols eliminar tots els {count} projecte(s) desat(s)? Se n'esborraran les transcripcions i les còpies de l'àudio. Aquesta acció no es pot desfer.",
-	"deleteAllProjectsDone": "S'han eliminat {count} projecte(s)",
 	"deleteAllProjectsFailed": "No s'han pogut eliminar {count} projecte(s)",
 	"noProjectsYet": "Encara no hi ha res desat",
 	"resizeSidebar": "Redimensionar la barra lateral",

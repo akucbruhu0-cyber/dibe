@@ -468,8 +468,6 @@
 	"savedProjects": "저장된 프로젝트",
 	"deleteAllProjects": "모든 프로젝트 삭제",
 	"deleteAllProjectsInfo": "프로젝트 폴더에서 저장된 {count}개의 프로젝트를 삭제합니다.",
-	"deleteAllProjectsBody": "저장된 {count}개의 프로젝트를 모두 삭제할까요? 트랜스크립트와 오디오 사본이 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
-	"deleteAllProjectsDone": "{count}개의 프로젝트가 삭제되었습니다",
 	"deleteAllProjectsFailed": "{count}개의 프로젝트를 삭제하지 못했습니다",
 	"noProjectsYet": "아직 저장된 항목이 없습니다",
 	"resizeSidebar": "사이드바 크기 조절",

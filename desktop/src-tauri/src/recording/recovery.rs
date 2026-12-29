@@ -1,13 +1,14 @@
 //! Recordings the app never got to stop (a crash, a force-quit, a power cut).
 //!
-//! While recording, every device writes `<session id>-<device index>.wav` into the in-progress
-//! folder in app data, which, unlike the temp folder, is never wiped. A normal stop removes those
-//! files; whatever is still there at the next launch belongs to a recording that did not finish.
-//! `scan` turns each such session back into one WAV in the `recovered` folder, and the UI makes a
-//! project of it and then `forget`s it. Until then every launch offers it again, so it survives a
-//! UI that quit or failed halfway.
+//! While recording, every device writes `<session id>-<device index>.wav`, and once that is full
+//! `<session id>-<device index>-2.wav` and so on, into the in-progress folder in app data, which,
+//! unlike the temp folder, is never wiped. A normal stop turns those files into one recording in the
+//! `recovered` folder; the ones still there at the next launch belong to a recording that did not
+//! finish, and the launch scan does the same with them. The UI makes a project of what is in the
+//! `recovered` folder and then `forget`s it. Until then every launch offers it again, so it survives
+//! a UI that quit or failed halfway.
 
-use super::finalize::finalize_captures;
+use super::finalize::{finalize_captures, offer_capture};
 use crate::error::LogError;
 use crate::ffmpeg::get_vibe_temp_folder;
 use chrono::{DateTime, Local};
@@ -26,6 +27,13 @@ const IN_PROGRESS_DIR: &str = "recordings-in-progress";
 /// Inside the in-progress folder: the recordings rebuilt from crashed sessions, kept until the UI
 /// has made a project of each.
 const RECOVERED_DIR: &str = "recovered";
+/// Audio that is not a whole recording yet: what ffmpeg is writing, a phone transfer coming in. Such
+/// a file is never offered, and the next launch deletes what a crash left of it; the captures it was
+/// made of, or the phone, still have the audio.
+const SCRATCH_PREFIX: &str = "unfinished-";
+/// What a recording in the recovered folder can be: this machine records WAV, and a phone sends
+/// whatever its browser records (see `EXT_BY_MIME` in handoff/pwa/src/lib/recorder.ts).
+pub const RECORDING_EXTENSIONS: [&str; 8] = ["wav", "m4a", "aac", "webm", "ogg", "opus", "mp4", "mp3"];
 /// Every capture is a 32-bit float WAV (see `capture::wav_spec`).
 pub const BYTES_PER_SAMPLE: u64 = 4;
 /// A file shorter than this cannot hold a WAV header, so nothing was ever recorded in it.
@@ -61,15 +69,30 @@ pub fn capture_path(dir: &Path, session_id: &str, device_index: usize) -> PathBu
     dir.join(format!("{session_id}-{device_index}.wav"))
 }
 
-/// The session and device a file written by `capture_path` belongs to. Anything else in the
-/// folder, a recovered recording included, is not a capture.
-fn parse_capture(path: &Path) -> Option<(String, usize)> {
+/// Where a device's audio goes on once a file is full: `first`, its file from `capture_path`, is
+/// part 1, and part 2 is `<session id>-<device index>-2.wav`.
+pub fn part_path(first: &Path, part: usize) -> PathBuf {
+    let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+    first.with_file_name(format!("{stem}-{part}.wav"))
+}
+
+/// A new file in `dir` for audio that is not finished yet.
+pub fn scratch_path(dir: &Path, extension: &str) -> PathBuf {
+    dir.join(format!("{SCRATCH_PREFIX}{}.{extension}", crate::ffmpeg::random_string(10)))
+}
+
+/// The session, device and part a file written by `capture_path` or `part_path` belongs to. Anything
+/// else in the folder, a recovered recording included, is not a capture.
+fn parse_capture(path: &Path) -> Option<(String, usize, usize)> {
     if path.extension()? != "wav" {
         return None;
     }
-    let (session_id, device_index) = path.file_stem()?.to_str()?.rsplit_once('-')?;
+    // A session id is a UUID, which has dashes of its own: 36 characters.
+    let (session_id, rest) = path.file_stem()?.to_str()?.split_at_checked(36)?;
     uuid::Uuid::parse_str(session_id).ok()?;
-    Some((session_id.to_string(), device_index.parse().ok()?))
+    let rest = rest.strip_prefix('-')?;
+    let (device, part) = rest.split_once('-').unwrap_or((rest, "1"));
+    Some((session_id.to_string(), device.parse().ok()?, part.parse().ok()?))
 }
 
 /// Sets the 4 bytes at `at`, writing only when they differ so a whole file is left untouched.
@@ -153,29 +176,40 @@ fn describe(path: &Path) -> Option<RecoveredRecording> {
     })
 }
 
-/// Every recording in the recovered folder, oldest first by name (which is its timestamp).
-fn list_recovered(dir: &Path) -> Vec<RecoveredRecording> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
+/// The files directly in `dir`; none when there is no such folder.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.log_error())
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .collect(),
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::error!("could not read {}: {error}", dir.display());
             }
-            return Vec::new();
+            Vec::new()
         }
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.log_error())
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "wav") && path.is_file())
-        .collect();
-    paths.sort();
+    }
+}
+
+/// Every recording in the recovered folder, oldest first.
+fn list_recovered(dir: &Path) -> Vec<RecoveredRecording> {
+    let mut paths = files_in(dir);
+    paths.retain(|path| is_recording(path));
+    // By when the audio ended: the names are not all timestamps.
+    paths.sort_by_key(|path| std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok());
     paths.iter().filter_map(|path| describe(path)).collect()
+}
+
+fn is_recording(path: &Path) -> bool {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    extension.is_some_and(|extension| RECORDING_EXTENSIONS.contains(&extension))
 }
 
 /// Deletes a recording from the recovered folder once the UI has saved it as a project. This is
 /// the only thing the UI can make the app delete, so it refuses everything that does not resolve
-/// (links and `..` included) to a WAV directly inside the recovered folder. A path that is already
+/// (links and `..` included) to a recording directly inside the recovered folder. A path that is already
 /// gone is fine.
 pub fn forget(recovered_dir: &Path, path: &Path) -> Result<()> {
     let path = match path.canonicalize() {
@@ -184,109 +218,113 @@ pub fn forget(recovered_dir: &Path, path: &Path) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     let root = recovered_dir.canonicalize().context("no recovered recordings folder")?;
-    if path.parent() != Some(root.as_path()) || !path.extension().is_some_and(|extension| extension == "wav") {
+    if path.parent() != Some(root.as_path()) || !is_recording(&path) {
         bail!("{} is not a recovered recording", path.display());
     }
     Ok(std::fs::remove_file(path)?)
 }
 
-/// Rebuilds one dead session: repairs each device's file, then merges and normalizes them like a
-/// normal stop does, and puts the result in the recovered folder. Returns where it ended up.
-fn recover_session(dir: &Path, captures: Vec<(usize, PathBuf)>) -> Option<PathBuf> {
-    let mut files = Vec::new();
+/// The files of one session: for each device its parts, both in order.
+type Session = BTreeMap<usize, BTreeMap<usize, PathBuf>>;
+
+/// Rebuilds one dead session: repairs its files, then joins, merges and normalizes them like a normal
+/// stop does, into the recovered folder. Returns where the audio ended up.
+fn recover_session(dir: &Path, session: Session) -> Vec<PathBuf> {
+    let (mut devices, mut unplaced) = (Vec::new(), Vec::new());
     let mut last_written: Option<SystemTime> = None;
-    for (_, path) in captures {
-        // Before the repair touches the file: the modification time is when the audio ended.
-        let metadata = std::fs::metadata(&path).ok();
-        last_written = last_written.max(metadata.as_ref().and_then(|metadata| metadata.modified().ok()));
-        match repair_wav_header(&path) {
-            Ok(bytes) => files.push((path, bytes / BYTES_PER_SAMPLE)),
-            // Too short to hold a header: nothing was ever recorded, so it is safe to remove.
-            Err(_) if metadata.is_some_and(|metadata| metadata.len() < WAV_HEADER_LEN) => files.push((path, 0)),
-            // Anything else may be a recording that only lost its header, possibly the only copy:
-            // it stays on disk as it is, out of the merge.
-            // ponytail: retried and logged on every launch; rename it to `.corrupt` if that gets noisy.
-            Err(error) => tracing::error!("leaving {} as it is, it cannot be repaired: {error:#}", path.display()),
+    for parts in session.into_values() {
+        let (mut device, mut broken) = (Vec::new(), false);
+        for path in parts.into_values() {
+            // Before the repair touches the file: the modification time is when the audio ended.
+            let metadata = std::fs::metadata(&path).ok();
+            last_written = last_written.max(metadata.as_ref().and_then(|metadata| metadata.modified().ok()));
+            match repair_wav_header(&path) {
+                // How long the part before it was is unknown, and so when this one starts: not merged
+                // with the other devices, but a recording of its own.
+                Ok(bytes) if broken && bytes > 0 => unplaced.push(path),
+                Ok(bytes) => device.push((path, bytes / BYTES_PER_SAMPLE)),
+                // Too short to hold a header: nothing was ever recorded, so it is safe to remove.
+                Err(_) if metadata.is_some_and(|metadata| metadata.len() < WAV_HEADER_LEN) => device.push((path, 0)),
+                // Anything else may be a recording that only lost its header, possibly the only copy:
+                // it stays on disk as it is, out of the merge.
+                // ponytail: retried and logged on every launch; rename it to `.corrupt` if that gets noisy.
+                Err(error) => {
+                    tracing::error!("leaving {} as it is, it cannot be repaired: {error:#}", path.display());
+                    broken = true;
+                }
+            }
         }
+        devices.push(device);
     }
 
-    let stem = DateTime::<Local>::from(last_written.unwrap_or_else(SystemTime::now))
-        .format("%Y-%m-%d %H-%M-%S")
-        .to_string();
+    let last_written = last_written.unwrap_or_else(SystemTime::now);
+    let stem = DateTime::<Local>::from(last_written).format("%Y-%m-%d %H-%M-%S").to_string();
     // What went wrong along the way is logged by `finalize_captures`; the audio is what matters here.
-    let output = finalize_captures(&files, dir, &stem, &mut Vec::new())?;
-
-    // Published by a rename, so the recovered folder never holds a half-written recording.
-    let recovered = recovered_dir(dir);
-    let published = std::fs::create_dir_all(&recovered).and_then(|()| {
-        let target = crate::cmd::files::available_path(&recovered, &stem, "wav");
-        std::fs::rename(&output, &target).map(|()| target)
-    });
-    let output = published.unwrap_or_else(|error| {
-        tracing::error!("could not move {} to the recovered folder: {error}", output.display());
-        output
-    });
-    if let Some(last_written) = last_written {
+    let mut saved = finalize_captures(&devices, dir, &recovered_dir(dir), &stem, &mut Vec::new());
+    saved.extend(unplaced.iter().filter_map(|part| offer_capture(part, &stem)));
+    for path in &saved {
         // The recording ended when its captures were last written, not when this launch rebuilt it.
         File::options()
             .write(true)
-            .open(&output)
+            .open(path)
             .and_then(|file| file.set_modified(last_written))
             .log_error();
     }
-    Some(output)
+    saved
 }
 
-/// Rebuilds every session left in `dir` (except the one `active` belongs to) and returns the
-/// recordings waiting for the UI: these, and the ones earlier launches rebuilt that were never
-/// forgotten. A session that cannot be rebuilt is logged and skipped, never an error for the launch.
-pub fn scan(dir: &Path, active: Option<&Path>) -> Vec<RecoveredRecording> {
-    let rebuilt = recover_crashed_sessions(dir, active);
-    let recovered = recovered_dir(dir);
-    let mut offered = list_recovered(&recovered);
-    // A rebuilt recording that could not be moved into the recovered folder is still offered once.
-    offered.extend(
-        rebuilt
-            .iter()
-            .filter(|path| path.parent() != Some(recovered.as_path()))
-            .filter_map(|path| describe(path)),
-    );
+/// What earlier runs left in the in-progress folder.
+pub struct Leftovers {
+    /// Recordings that wait in the recovered folder for the UI.
+    waiting: Vec<RecoveredRecording>,
+    /// Sessions that were never stopped, by id.
+    sessions: BTreeMap<String, Session>,
+}
+
+/// Lists what earlier runs left in `dir` (except the session `active` belongs to), and deletes what
+/// they never finished writing. Before this run saves anything there: a recording it finishes while
+/// the leftovers are rebuilt goes to the UI by itself, and must not be offered as one of them too.
+pub fn leftovers(dir: &Path, active: Option<&Path>) -> Leftovers {
+    // A running session writes several files: skip by session, not by file.
+    let active_session = active.and_then(parse_capture).map(|(session_id, ..)| session_id);
+    let mut sessions: BTreeMap<String, Session> = BTreeMap::new();
+    for path in files_in(dir) {
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(SCRATCH_PREFIX))
+        {
+            std::fs::remove_file(&path).log_error();
+        } else if let Some((session_id, device, part)) = parse_capture(&path) {
+            if active_session.as_ref() != Some(&session_id) {
+                sessions
+                    .entry(session_id)
+                    .or_default()
+                    .entry(device)
+                    .or_default()
+                    .insert(part, path);
+            }
+        }
+    }
+    Leftovers {
+        waiting: list_recovered(&recovered_dir(dir)),
+        sessions,
+    }
+}
+
+/// Turns every session in `leftovers` into a recording and returns what waits for the UI: these, and
+/// the ones earlier launches left that were never forgotten. A session that cannot be rebuilt is
+/// logged and skipped, never an error for the launch.
+pub fn rebuild(dir: &Path, leftovers: Leftovers) -> Vec<RecoveredRecording> {
+    let rebuilt = leftovers
+        .sessions
+        .into_values()
+        .flat_map(|session| recover_session(dir, session));
+    let mut offered = leftovers.waiting;
+    offered.extend(rebuilt.filter_map(|path| describe(&path)));
     offered
 }
 
-/// Turns every capture session left in `dir` into one recording; returns where each ended up.
-fn recover_crashed_sessions(dir: &Path, active: Option<&Path>) -> Vec<PathBuf> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::error!("could not read {}: {error}", dir.display());
-            }
-            return Vec::new();
-        }
-    };
-    // A running session writes one file per device: skip by session, not by file.
-    let active_session = active.and_then(parse_capture).map(|(session_id, _)| session_id);
-    let mut sessions: BTreeMap<String, Vec<(usize, PathBuf)>> = BTreeMap::new();
-    for entry in entries.filter_map(|entry| entry.log_error()) {
-        let path = entry.path();
-        let Some((session_id, device_index)) = parse_capture(&path) else {
-            continue;
-        };
-        if active_session.as_ref() != Some(&session_id) {
-            sessions.entry(session_id).or_default().push((device_index, path));
-        }
-    }
-    sessions
-        .into_values()
-        .filter_map(|mut captures| {
-            captures.sort();
-            recover_session(dir, captures)
-        })
-        .collect()
-}
-
-/// The recordings `scan` found at launch. The scan runs in the background, since merging a long
+/// The recordings the launch scan found. It runs in the background, since merging a long
 /// recording takes a while, and the UI collects the result once, whenever it is ready.
 #[derive(Default)]
 pub struct PendingRecovery(Mutex<Option<JoinHandle<Vec<RecoveredRecording>>>>);
@@ -312,289 +350,9 @@ impl PendingRecovery {
 /// Starts the launch-time scan of the in-progress folder (nothing is recording yet).
 pub fn start_scan(app: &AppHandle) {
     let dir = in_progress_dir(app);
-    app.state::<PendingRecovery>().start(move || scan(&dir, None));
+    let leftovers = leftovers(&dir, None);
+    app.state::<PendingRecovery>().start(move || rebuild(&dir, leftovers));
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::{DateTime, Local, Utc};
-    use std::time::{Duration, SystemTime};
-
-    const SESSION: &str = "11111111-2222-3333-4444-555555555555";
-    const OTHER_SESSION: &str = "66666666-7777-8888-9999-000000000000";
-
-    fn spec(channels: u16) -> hound::WavSpec {
-        hound::WavSpec {
-            channels,
-            sample_rate: 48_000,
-            bits_per_sample: 32,
-            sample_format: hound::SampleFormat::Float,
-        }
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("vibe-recovery-{name}-{}", crate::ffmpeg::random_string(8)));
-        std::fs::create_dir_all(&dir).expect("create dir");
-        dir
-    }
-
-    /// What a crash leaves behind: the audio is on disk, the two sizes hound only writes on
-    /// flush and finalize still read 0.
-    fn crashed_wav(path: &Path, channels: u16, samples: usize) {
-        let mut wav = hound::WavWriter::create(path, spec(channels)).expect("create");
-        for _ in 0..samples {
-            wav.write_sample(0.25f32).expect("write");
-        }
-        wav.finalize().expect("finalize");
-        let mut bytes = std::fs::read(path).expect("read");
-        let data = bytes.windows(4).position(|window| window == b"data").expect("data chunk");
-        bytes[4..8].fill(0);
-        bytes[data + 4..data + 8].fill(0);
-        std::fs::write(path, bytes).expect("write");
-    }
-
-    fn sample_count(path: &Path) -> u32 {
-        hound::WavReader::open(path).expect("open").len()
-    }
-
-    #[test]
-    fn repair_restores_length_of_unfinalized_file() {
-        let dir = temp_dir("repair");
-        let path = dir.join("capture.wav");
-        crashed_wav(&path, 1, 1_000);
-        assert_eq!(sample_count(&path), 0, "the header says the file is empty");
-
-        assert_eq!(repair_wav_header(&path).expect("repair"), 4_000);
-        assert_eq!(sample_count(&path), 1_000);
-        // A file that is already whole stays as it is.
-        assert_eq!(repair_wav_header(&path).expect("repair again"), 4_000);
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn repair_trims_a_trailing_partial_frame() {
-        let dir = temp_dir("trim");
-        let path = dir.join("capture.wav");
-        crashed_wav(&path, 2, 200);
-        // The crash hit in the middle of a frame: half of a stereo float frame made it to disk.
-        let mut bytes = std::fs::read(&path).expect("read");
-        let whole = bytes.len();
-        bytes.extend_from_slice(&[0, 0, 0x80, 0x3e]);
-        std::fs::write(&path, bytes).expect("write");
-
-        assert_eq!(repair_wav_header(&path).expect("repair"), 800);
-        assert_eq!(sample_count(&path), 200);
-        assert_eq!(std::fs::metadata(&path).expect("metadata").len() as usize, whole);
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn scan_recovers_unfinalized_file() {
-        let dir = temp_dir("recovers");
-        let capture = capture_path(&dir, SESSION, 0);
-        crashed_wav(&capture, 1, 48_000);
-        // The recording ended three days ago; relaunching must not make it look like it ended now.
-        let ended = SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
-        std::fs::File::options()
-            .write(true)
-            .open(&capture)
-            .and_then(|file| file.set_modified(ended))
-            .expect("set mtime");
-
-        let recovered = scan(&dir, None);
-
-        assert_eq!(recovered.len(), 1);
-        let path = PathBuf::from(&recovered[0].path);
-        assert!(
-            path.is_file() && path.parent() == Some(dir.join("recovered").as_path()),
-            "kept in the folder that is never wiped, apart from the captures"
-        );
-        // Normalized (16 kHz mono) when ffmpeg is there, the repaired capture otherwise: audio either way.
-        assert!(sample_count(&path) > 0);
-        assert!(!capture.exists(), "the capture was turned into the recording");
-        assert_eq!(
-            path.file_name().map(|name| name.to_string_lossy().into_owned()),
-            Some(recovered[0].name.clone())
-        );
-        let recorded_at = DateTime::parse_from_rfc3339(&recovered[0].recorded_at).expect("RFC 3339");
-        assert_eq!(recorded_at.timestamp(), DateTime::<Utc>::from(ended).timestamp());
-        let stamp = DateTime::<Local>::from(ended).format("%Y-%m-%d %H-%M-%S");
-        assert_eq!(recovered[0].name, format!("{stamp}.wav"));
-        assert!(serde_json::to_value(&recovered[0]).expect("json")["recordedAt"].is_string());
-        // Offered again by every launch until the UI has saved it and says so: the one that
-        // collected it may have quit before it did.
-        let again = scan(&dir, None);
-        assert_eq!(again.len(), 1);
-        assert_eq!(
-            (&again[0].path, &again[0].recorded_at),
-            (&recovered[0].path, &recovered[0].recorded_at)
-        );
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn scan_offers_recovered_files_again_until_they_are_forgotten() {
-        let dir = temp_dir("offered");
-        let recovered_dir = dir.join("recovered");
-        std::fs::create_dir_all(&recovered_dir).expect("create dir");
-        let left_over = recovered_dir.join("2026-10-24 09-00-00.wav");
-        crashed_wav(&left_over, 1, 4_800);
-        let ended = SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
-        std::fs::File::options()
-            .write(true)
-            .open(&left_over)
-            .and_then(|file| file.set_modified(ended))
-            .expect("set mtime");
-        std::fs::write(recovered_dir.join("notes.txt"), "not audio").expect("write");
-
-        let offered = scan(&dir, None);
-
-        assert_eq!(offered.len(), 1, "only the WAV is offered");
-        assert_eq!(offered[0].path, left_over.to_string_lossy());
-        assert_eq!(offered[0].name, "2026-10-24 09-00-00.wav");
-        let recorded_at = DateTime::parse_from_rfc3339(&offered[0].recorded_at).expect("RFC 3339");
-        assert_eq!(recorded_at.timestamp(), DateTime::<Utc>::from(ended).timestamp());
-        assert!(left_over.exists(), "offering it does not consume it");
-        assert_eq!(scan(&dir, None).len(), 1);
-
-        forget(&recovered_dir, &left_over).expect("forget");
-        assert!(scan(&dir, None).is_empty());
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn forget_deletes_inside_the_recovered_folder_and_refuses_anything_else() {
-        let dir = temp_dir("forget");
-        let recovered_dir = dir.join("recovered");
-        std::fs::create_dir_all(&recovered_dir).expect("create dir");
-        let inside = recovered_dir.join("a.wav");
-        let outside = dir.join("outside.wav");
-        std::fs::write(&inside, "audio").expect("write");
-        std::fs::write(&outside, "audio").expect("write");
-
-        assert!(forget(&recovered_dir, &outside).is_err());
-        assert!(forget(&recovered_dir, &recovered_dir.join("..").join("outside.wav")).is_err());
-        assert!(forget(&recovered_dir, &recovered_dir).is_err(), "not the folder itself");
-        let not_audio = recovered_dir.join("notes.txt");
-        std::fs::write(&not_audio, "x").expect("write");
-        assert!(forget(&recovered_dir, &not_audio).is_err(), "only recordings");
-        #[cfg(unix)]
-        {
-            let link = recovered_dir.join("link.wav");
-            std::os::unix::fs::symlink(&outside, &link).expect("symlink");
-            assert!(
-                forget(&recovered_dir, &link).is_err(),
-                "a link out of the folder is not inside it"
-            );
-        }
-        assert!(outside.exists() && not_audio.exists(), "nothing outside was touched");
-
-        forget(&recovered_dir, &inside).expect("forget");
-        assert!(!inside.exists());
-        forget(&recovered_dir, &inside).expect("already gone is fine");
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn scan_leaves_an_unreadable_capture_alone() {
-        let dir = temp_dir("unreadable");
-        // A power cut lost the header of these files but not their audio: unreadable is not empty.
-        let damage = |path: &Path| {
-            crashed_wav(path, 1, 48_000);
-            let mut bytes = std::fs::read(path).expect("read");
-            bytes[..64].fill(0);
-            std::fs::write(path, &bytes).expect("write");
-            bytes
-        };
-        let lone = capture_path(&dir, OTHER_SESSION, 0);
-        let lone_bytes = damage(&lone);
-        let sibling = capture_path(&dir, SESSION, 1);
-        let sibling_bytes = damage(&sibling);
-        // A healthy session recovers around them.
-        crashed_wav(&capture_path(&dir, SESSION, 0), 1, 48_000);
-
-        let recovered = scan(&dir, None);
-
-        assert_eq!(recovered.len(), 1, "the readable device is recovered, nothing else");
-        assert_eq!(std::fs::read(&lone).expect("still there"), lone_bytes);
-        assert_eq!(std::fs::read(&sibling).expect("still there"), sibling_bytes);
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn scan_skips_active_session_file() {
-        let dir = temp_dir("active");
-        let (mic, system) = (capture_path(&dir, SESSION, 0), capture_path(&dir, SESSION, 1));
-        crashed_wav(&mic, 1, 4_800);
-        crashed_wav(&system, 2, 4_800);
-        crashed_wav(&capture_path(&dir, OTHER_SESSION, 0), 1, 4_800);
-
-        // The running session has one file per device; naming either one protects both.
-        let recovered = scan(&dir, Some(&mic));
-
-        assert_eq!(recovered.len(), 1, "only the dead session is recovered");
-        assert!(mic.exists() && system.exists());
-        assert_eq!(sample_count(&mic), 0, "still being written: left exactly as it was");
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn scan_makes_one_recording_of_a_sessions_devices() {
-        let dir = temp_dir("devices");
-        crashed_wav(&capture_path(&dir, SESSION, 0), 1, 48_000);
-        crashed_wav(&capture_path(&dir, SESSION, 1), 2, 96_000);
-
-        let recovered = scan(&dir, None);
-
-        assert_eq!(recovered.len(), 1);
-        let list = |dir: &Path| -> Vec<PathBuf> {
-            std::fs::read_dir(dir)
-                .expect("read dir")
-                .map(|entry| entry.expect("entry").path())
-                .collect()
-        };
-        // Merged when ffmpeg is there, the longer capture otherwise: one file holding audio, no leftovers.
-        assert_eq!(list(&dir), vec![dir.join("recovered")]);
-        assert_eq!(list(&dir.join("recovered")), vec![PathBuf::from(&recovered[0].path)]);
-        assert!(sample_count(&PathBuf::from(&recovered[0].path)) > 0);
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn scan_drops_sessions_without_audio() {
-        let dir = temp_dir("silent");
-        // A crash before the first checkpoint leaves an empty file, or just the header.
-        let empty = capture_path(&dir, SESSION, 0);
-        std::fs::write(&empty, []).expect("write");
-        let header_only = capture_path(&dir, SESSION, 1);
-        crashed_wav(&header_only, 1, 0);
-
-        assert!(scan(&dir, None).is_empty());
-        assert!(!empty.exists() && !header_only.exists());
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn recovered_recordings_are_handed_over_once() {
-        let pending = PendingRecovery::default();
-        assert!(
-            tauri::async_runtime::block_on(pending.take()).is_empty(),
-            "no scan was started"
-        );
-        pending.start(|| {
-            vec![RecoveredRecording {
-                path: "a.wav".into(),
-                name: "a.wav".into(),
-                recorded_at: "2026-10-25T10:00:00+00:00".into(),
-            }]
-        });
-        assert_eq!(tauri::async_runtime::block_on(pending.take()).len(), 1);
-        assert!(tauri::async_runtime::block_on(pending.take()).is_empty());
-    }
-
-    #[test]
-    fn scan_ignores_a_missing_folder() {
-        assert!(scan(&std::env::temp_dir().join("vibe-recovery-never-created"), None).is_empty());
-    }
-}
+mod tests;

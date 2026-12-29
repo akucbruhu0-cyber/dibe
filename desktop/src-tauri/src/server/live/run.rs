@@ -128,9 +128,11 @@ pub async fn run_live(
                         None
                     }
                     // Reaped after a quiet spell (a paused recording): a new session takes over,
-                    // which is no trouble to report. A new session refused at once still is.
+                    // which is no trouble to report. A new session refused at once still is. What
+                    // the old one had taken and not returned as finals is lost.
                     Err(error) if error.status == Some(404) && current.sent > 0 => {
                         live.requeue(batch);
+                        live.complete = false;
                         session = None;
                         None
                     }
@@ -143,6 +145,8 @@ pub async fn run_live(
                             live.complete = false;
                         }
                         if error.lost_session() {
+                            // With whatever it had taken and not returned as finals.
+                            live.complete &= current.sent == 0;
                             session = None;
                         }
                         Some(error)

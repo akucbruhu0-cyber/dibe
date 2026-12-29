@@ -468,8 +468,6 @@
 	"savedProjects": "Сохранённые проекты",
 	"deleteAllProjects": "Удалить все проекты",
 	"deleteAllProjectsInfo": "Удаляет {count} сохранённых проектов из папки проектов.",
-	"deleteAllProjectsBody": "Удалить все {count} сохранённых проектов? Их расшифровки и копии аудио будут удалены. Это действие нельзя отменить.",
-	"deleteAllProjectsDone": "Удалено проектов: {count}",
 	"deleteAllProjectsFailed": "Не удалось удалить проектов: {count}",
 	"noProjectsYet": "Пока ничего не сохранено",
 	"resizeSidebar": "Изменить ширину панели",

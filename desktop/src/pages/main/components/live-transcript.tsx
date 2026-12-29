@@ -4,10 +4,12 @@ import * as fs from '@tauri-apps/plugin-fs'
 import { AArrowDown, AArrowUp, ArrowDownToLine, Download, Mic, PauseCircle, TextAlignJustify } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { toast } from 'sonner'
+import { FindScope } from '~/components/find-bar'
 import { Button } from '~/components/ui/button'
 import { Spinner } from '~/components/ui/spinner'
 import { CONFIG_KEYS } from '~/lib/config-keys'
 import { usePersisted } from '~/lib/config-store'
+import { finishWordAnimationsOnReturn, shouldAnimate } from '~/lib/live-motion'
 import { recordingErrorMessage } from '~/lib/recording-session'
 import { cn } from '~/lib/style'
 import { asSrt, asText, asVtt, formatTimestamp, type Segment } from '~/lib/transcript'
@@ -42,12 +44,9 @@ function StatusLine({ state, still, paused }: { state: LiveState; still: boolean
 	const parts = paused ? [m.recordingPausedNow()] : [m.recordingNow(), statusWords[state.status]?.()]
 	if (!paused && state.status === 'live' && state.lagMs > LAG_SHOWN_MS) parts.push(m.liveLag({ seconds: String(Math.round(state.lagMs / 1000)) }))
 	return (
-		<p role="status" aria-atomic="true" className="flex items-center justify-center gap-1.5 text-[13px] text-muted-foreground">
-			{/* Red, an icon and a word: the state never rests on colour alone. */}
-			<span
-				aria-hidden
-				className={cn('h-2 w-2 shrink-0 rounded-full', paused ? 'bg-muted-foreground' : 'bg-red-500', !still && !paused && 'live-pulse')}
-			/>
+		<p role="status" aria-atomic="true" className="flex items-center gap-2 text-[13px] text-muted-foreground">
+			{/* Red, an icon and a word: the state never rests on colour alone. Red means recording, so a pause greys it. */}
+			<span aria-hidden data-pulse={!still && !paused ? '' : undefined} className={cn('live-dot h-2.5 w-2.5', paused && 'bg-muted-foreground')} />
 			<Mic aria-hidden className="h-3.5 w-3.5 shrink-0" />
 			<span>{parts.filter(Boolean).join(' · ')}</span>
 		</p>
@@ -105,16 +104,29 @@ function useFollow(scrollRef: RefObject<HTMLDivElement | null>, changed: string)
 		scrollToEnd()
 	}, [scrollToEnd])
 
-	return { following, onScroll, jump }
+	const release = useCallback(() => setFollowing(false), [])
+
+	return { following, onScroll, jump, release }
 }
 
 /**
  * The scrolling region the transcript is read in, with the way back to the live edge. Cmd/Ctrl+A in
  * it takes the whole transcript, not the whole window.
  */
-function Scroller({ scrollRef, follow, children }: { scrollRef: RefObject<HTMLDivElement | null>; follow: ReturnType<typeof useFollow>; children: ReactNode }) {
+function Scroller({
+	scrollRef,
+	follow,
+	glowing,
+	children,
+}: {
+	scrollRef: RefObject<HTMLDivElement | null>
+	follow: ReturnType<typeof useFollow>
+	/** Live and AI at once: the words come in from the microphone and the model writes them. */
+	glowing: boolean
+	children: ReactNode
+}) {
 	return (
-		<div className="relative min-h-0 w-full flex-1">
+		<div data-glow={glowing ? 'on' : undefined} className="glow relative min-h-0 w-full flex-1 rounded-[22px]">
 			<div
 				ref={scrollRef}
 				onScroll={follow.onScroll}
@@ -128,7 +140,7 @@ function Scroller({ scrollRef, follow, children }: { scrollRef: RefObject<HTMLDi
 				tabIndex={0}
 				role="region"
 				aria-label={m.liveTranscription()}
-				className="h-full min-h-48 w-full overflow-y-auto rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/80">
+				className="h-full min-h-48 w-full overflow-y-auto rounded-[22px] px-5 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/80">
 				{children}
 			</div>
 
@@ -178,7 +190,14 @@ interface TranscriptProps {
 export function EditableTranscript({ state, edits, onEdit, still, asBlock }: TranscriptProps) {
 	const hostRef = useRef<HTMLDivElement & HTMLSpanElement>(null)
 	const written = useRef(0)
+	// Lines already there when the view opened are read, not heard: only later ones rise in word by word.
+	const mounted = useRef(false)
+	// The partial as it was on screen at the previous commit.
+	const shownPartial = useRef<Segment | null>(null)
 	const { finals, partial } = state
+	const hasPartial = Boolean(partial)
+
+	useEffect(finishWordAnimationsOnReturn, [])
 
 	useLayoutEffect(() => {
 		const host = hostRef.current
@@ -188,26 +207,50 @@ export function EditableTranscript({ state, edits, onEdit, still, asBlock }: Tra
 			host.replaceChildren()
 			written.current = 0
 		}
+		const animate =
+			mounted.current &&
+			shouldAnimate({ visible: document.visibilityState === 'visible', reducedMotion: still, addedLines: finals.length - written.current })
+		const heard = shownPartial.current
+		// How many of the partial's words are still unclaimed by a final that takes their place.
+		let seen = heard ? wordCount(heard.text) : 0
 		for (let index = written.current; index < finals.length; index++) {
 			const text = shownText(finals[index], edits.get(index))
 			if (!text.trim()) continue // Deleted by the reader.
 			const line = document.createElement(asBlock ? 'span' : 'div')
 			line.dataset.index = String(index)
-			if (asBlock) {
-				line.textContent = host.childNodes.length > 0 ? ` ${text}` : text
-			} else {
+			const shown = asBlock && host.childNodes.length > 0 ? ` ${text}` : text
+			if (!asBlock) {
 				line.dataset.liveLine = ''
 				line.dataset.time = formatTimestamp(finals[index].start, false, '', false)
 				line.dir = 'auto'
 				line.className = LINE_CLASS
-				line.textContent = text
-				// The newest final settles from the partial's grey into the text colour.
-				if (!still && index === finals.length - 1) line.classList.add('live-settle')
 			}
+			if (mounted.current) {
+				const settles = heard !== null && finals[index].start < heard.stop
+				appendWords(line, shown, animate, settles ? seen : 0)
+				if (settles) seen = Math.max(0, seen - wordCount(shown))
+			} else line.textContent = shown
 			host.append(line)
 		}
 		written.current = finals.length
-	}, [finals, finals.length, edits, asBlock, still])
+		mounted.current = true
+
+		// The newest heard word wears the glow until the next one arrives: on the partial when there is
+		// one, otherwise on the newest line.
+		host.querySelectorAll('.word-now').forEach((word) => word.classList.remove('word-now'))
+		if (!hasPartial) {
+			const words = [...(host.lastElementChild?.querySelectorAll('span') ?? [])]
+			words
+				.reverse()
+				.find((word) => HAS_LETTER.test(word.textContent ?? ''))
+				?.classList.add('word-now')
+		}
+	}, [finals, finals.length, edits, asBlock, hasPartial, still])
+
+	// Declared after the writer above, so the writer still sees what the previous commit showed.
+	useLayoutEffect(() => {
+		shownPartial.current = partial
+	})
 
 	const readBack = useCallback(() => {
 		const host = hostRef.current
@@ -246,7 +289,12 @@ export function EditableTranscript({ state, edits, onEdit, still, asBlock }: Tra
 		return (
 			<p data-live-block dir="auto" className="text-justify leading-[1.8]">
 				{host}
-				{partial && <span className="text-muted-foreground">{(finals.length > 0 ? ' ' : '') + partial.text}</span>}
+				{partial && (
+					<span>
+						{finals.length > 0 && ' '}
+						<Words text={partial.text} still={still} />
+					</span>
+				)}
 			</p>
 		)
 	}
@@ -254,29 +302,85 @@ export function EditableTranscript({ state, edits, onEdit, still, asBlock }: Tra
 		<>
 			{host}
 			{partial && (
-				<div data-live-line data-time={formatTimestamp(partial.start, false, '', false)} dir="auto" className={cn(LINE_CLASS, 'text-muted-foreground')}>
-					{partial.text}
+				<div data-live-line data-time={formatTimestamp(partial.start, false, '', false)} dir="auto" className={cn(LINE_CLASS, 'text-foreground')}>
+					<Words text={partial.text} still={still} />
 				</div>
 			)}
 		</>
 	)
 }
 
+/**
+ * The words still being heard, one span each, keyed by position: a word already shown stays put and
+ * only the new ones rise in. The newest wears the glow until the next one arrives.
+ */
+function Words({ text, still }: { text: string; still: boolean }) {
+	const words = text.trim().split(/\s+/).filter(Boolean)
+	const newest = words.map((word) => HAS_LETTER.test(word)).lastIndexOf(true)
+	return words.map((word, index) => (
+		<span key={index}>
+			{index > 0 && ' '}
+			<span className={cn(!still && 'word-in', index === newest && 'word-now')}>{word}</span>
+		</span>
+	))
+}
+
+/** A word, not a mark: "..." or "—" after the last word must not take the glow from it. */
+const HAS_LETTER = /[\p{L}\p{N}]/u
+
+function wordCount(text: string) {
+	return text.split(/\s+/).filter(Boolean).length
+}
+
+/**
+ * A heard line's words as spans, rising in one after another (60ms apart, at most 0.9s for the line).
+ * The first `seen` words were already on screen in the partial this line replaces, so they stay put —
+ * matched by position, as in `Words`, since the settled text may be punctuated or corrected.
+ */
+function appendWords(line: HTMLElement, text: string, animate: boolean, seen: number) {
+	let delay = 0
+	for (const part of text.split(/(\s+)/)) {
+		if (!part) continue
+		if (!part.trim()) {
+			line.append(part)
+			continue
+		}
+		const word = document.createElement('span')
+		word.textContent = part
+		if (animate && seen-- <= 0) {
+			word.className = 'word-in'
+			word.style.animationDelay = `${Math.min(delay, 900)}ms`
+			delay += 60
+		}
+		line.append(word)
+	}
+}
+
 /** The live transcript: timed lines or one block, editable, scrolling with the speech. */
-function Transcript(props: TranscriptProps & { fontSize: number }) {
+function Transcript(props: TranscriptProps & { fontSize: number; glowing: boolean }) {
 	const scrollRef = useRef<HTMLDivElement>(null)
 	const { finals, partial } = props.state
 	const follow = useFollow(scrollRef, `${finals.length}:${partial?.text ?? ''}`)
 
 	if (finals.length === 0 && !partial) return null
 
+	// A match being shown is the reader leaving the live edge, so following lets go of it.
 	return (
-		<Scroller scrollRef={scrollRef} follow={follow}>
-			<div style={{ fontSize: props.fontSize }}>
-				{/* Remounted on a switch of layout: its lines are rebuilt in the other shape. */}
-				<EditableTranscript key={props.asBlock ? 'block' : 'lines'} {...props} />
-			</div>
-		</Scroller>
+		<FindScope onReveal={follow.release}>
+			<Scroller scrollRef={scrollRef} follow={follow} glowing={props.glowing}>
+				<div style={{ fontSize: props.fontSize }}>
+					{/* Remounted on a switch of layout: its lines are rebuilt in the other shape. */}
+					<EditableTranscript
+						key={props.asBlock ? 'block' : 'lines'}
+						state={props.state}
+						edits={props.edits}
+						onEdit={props.onEdit}
+						still={props.still}
+						asBlock={props.asBlock}
+					/>
+				</div>
+			</Scroller>
+		</FindScope>
 	)
 }
 
@@ -371,7 +475,15 @@ export function LiveTranscript({ live, paused = false }: { live: LiveView; pause
 				</ToolButton>
 			</div>
 			{!paused && live.state.status === 'paused' && <PausedBanner live={live} />}
-			<Transcript state={live.state} edits={live.edits} onEdit={live.edit} still={still} asBlock={asBlock} fontSize={fontSize} />
+			<Transcript
+				state={live.state}
+				edits={live.edits}
+				onEdit={live.edit}
+				still={still}
+				asBlock={asBlock}
+				fontSize={fontSize}
+				glowing={!paused && live.state.status === 'live'}
+			/>
 		</div>
 	)
 }

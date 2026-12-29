@@ -20,7 +20,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
 			}
 			toastOptions={{
 				classNames: {
-					toast: 'group toast glass rounded-[12px] border text-card-foreground',
+					toast: 'group toast glass rounded-[22px] border font-sans text-card-foreground',
 					title: 'text-sm font-semibold',
 					description: 'text-sm text-muted-foreground',
 					actionButton: 'rounded-full! bg-primary! text-primary-foreground! hover:bg-primary/85!',

@@ -132,6 +132,7 @@ internal fun aiErrorText(kind: AiException.Kind?): Int = when (kind) {
     AiException.Kind.SERVER -> R.string.summary_error_server
     AiException.Kind.BAD_RESPONSE -> R.string.summary_error_bad_response
     AiException.Kind.INSECURE -> R.string.summary_error_insecure
+    AiException.Kind.ATTACHMENTS_TOO_LONG -> R.string.attachments_too_long
     null -> R.string.summary_error_unknown
 }
 

@@ -2,36 +2,57 @@ import { RotateCcw } from 'lucide-react'
 import { m } from '~/paraglide/messages.js'
 import { Input } from '~/components/ui/input'
 import { Switch } from '~/components/ui/switch'
-import { ActionRow, SettingsGroup, SettingsRow, rowControlClass, type SettingsViewModel } from './shared'
+import { filtersOf, hasPreset, setPreset, type AudioPreset } from '~/lib/audio-processing'
+import { ActionRow, SettingsField, SettingsGroup, SettingsNote, SettingsRow, rowControlClass, type SettingsViewModel } from './shared'
 
 export function AudioProcessingSection({ vm }: { vm: SettingsViewModel }) {
+	const { ffmpegOptions, setFfmpegOptions } = vm.preference
+	const command = ffmpegOptions.custom_command
+	const byHand = filtersOf(command) === null
+
+	const preset = (key: AudioPreset, label: string, description: string) => (
+		<SettingsRow label={label} description={description} clampDescription={false}>
+			<Switch
+				aria-label={label}
+				checked={hasPreset(command, key)}
+				disabled={byHand}
+				onCheckedChange={(on) => setFfmpegOptions({ ...ffmpegOptions, custom_command: setPreset(command, key, on) })}
+			/>
+		</SettingsRow>
+	)
+
 	return (
 		<div className="space-y-6">
-			<SettingsGroup>
+			<SettingsGroup description={m.audioProcessingScope()}>
 				<SettingsRow label={m.normalizeLoudness()} description={m.infoNormalizeLoudness()}>
 					<Switch
-						checked={vm.preference.ffmpegOptions.normalize_loudness}
-						onCheckedChange={(checked) => vm.preference.setFfmpegOptions({ ...vm.preference.ffmpegOptions, normalize_loudness: checked })}
+						aria-label={m.normalizeLoudness()}
+						checked={ffmpegOptions.normalize_loudness}
+						onCheckedChange={(checked) => setFfmpegOptions({ ...ffmpegOptions, normalize_loudness: checked })}
 					/>
 				</SettingsRow>
-				<SettingsRow
-					label={m.customFfmpegCommand()}
-					description="ffmpeg -i {input} -ar 16000 -ac 1 -c:a pcm_s16le {custom_command} -hide_banner -y -loglevel error">
-					<Input
-						value={vm.preference.ffmpegOptions.custom_command ?? ''}
-						onChange={(e) => vm.preference.setFfmpegOptions({ ...vm.preference.ffmpegOptions, custom_command: e.target.value || null })}
-						placeholder={vm.preference.ffmpegOptions.normalize_loudness ? '-af loudnorm=I=-16:TP=-1.5:LRA=11' : '-af ...'}
-						type="text"
-						className={`w-64 ${rowControlClass}`}
-					/>
-				</SettingsRow>
+				{preset('voices', m.audioPresetVoices(), m.audioPresetVoicesInfo())}
+				{preset('hum', m.audioPresetHum(), m.audioPresetHumInfo())}
+				{byHand && <SettingsNote>{m.customFfmpegCommandByHand()}</SettingsNote>}
 			</SettingsGroup>
 			<SettingsGroup>
+				<SettingsField label={m.customFfmpegCommand()} description={m.customFfmpegCommandInfo()}>
+					<Input
+						// A command reads left to right in every language; the words shown while it is empty do not.
+						dir={command ? 'ltr' : undefined}
+						value={command ?? ''}
+						onChange={(e) => setFfmpegOptions({ ...ffmpegOptions, custom_command: e.target.value || null })}
+						placeholder={m.customFfmpegCommandEmpty()}
+						aria-label={m.customFfmpegCommand()}
+						type="text"
+						className={`w-full ${rowControlClass}`}
+					/>
+				</SettingsField>
 				<ActionRow
 					label={m.resetAudioProcessing()}
 					icon={<RotateCcw className="h-4 w-4" />}
 					activateOnClick
-					onClick={() => vm.preference.setFfmpegOptions({ normalize_loudness: false, custom_command: null })}
+					onClick={() => setFfmpegOptions({ normalize_loudness: false, custom_command: null })}
 				/>
 			</SettingsGroup>
 		</div>

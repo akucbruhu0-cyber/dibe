@@ -8,21 +8,21 @@ import { IconAction } from './shared'
 /** Decorative device illustration; pairing itself always uses the unmodified QR below. */
 export function PhoneIllustration() {
 	return (
-		<div aria-hidden="true" className="relative flex h-32 items-center justify-center overflow-hidden bg-linear-to-b from-blue-500/10 to-transparent">
-			<div className="absolute top-3 h-24 w-52 rounded-full bg-blue-400/15 blur-2xl" />
+		<div aria-hidden="true" className="relative flex h-32 items-center justify-center overflow-hidden aurora">
+			<div className="absolute top-3 h-24 w-52 rounded-full bg-mint blur-2xl" />
 			<svg viewBox="0 0 280 128" className="relative h-32 w-70" fill="none">
 				<rect x="91" y="24" width="139" height="86" rx="9" className="fill-card stroke-foreground/40" strokeWidth="2" />
-				<rect x="99" y="32" width="123" height="69" rx="4" className="fill-blue-500/10" />
+				<rect x="99" y="32" width="123" height="69" rx="4" className="fill-mint-soft" />
 				<path d="M80 111h162l-6 6H87z" className="fill-muted stroke-foreground/40" strokeWidth="2" strokeLinejoin="round" />
-				<rect x="121" y="48" width="14" height="14" rx="4" className="fill-blue-500/25" />
-				<path d="m125 55 3 3 5-6" className="stroke-blue-500" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+				<rect x="121" y="48" width="14" height="14" rx="4" className="fill-mint" />
+				<path d="m125 55 3 3 5-6" className="stroke-primary-strong" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
 				<path d="M145 52h46M145 59h29M121 75h76M121 83h62" className="stroke-foreground/20" strokeWidth="3" strokeLinecap="round" />
 				<g transform="rotate(-8 69 76)">
 					<rect x="43" y="32" width="51" height="87" rx="11" className="fill-card stroke-foreground/65" strokeWidth="2.5" />
-					<rect x="48" y="37" width="41" height="77" rx="7" className="fill-blue-500/15" />
+					<rect x="48" y="37" width="41" height="77" rx="7" className="fill-mint-soft" />
 					<path d="M62 40h13" className="stroke-foreground/60" strokeWidth="3" strokeLinecap="round" />
-					<path d="M55 74v5m6-12v19m7-25v30m7-23v17m6-12v6" className="stroke-blue-500" strokeWidth="3" strokeLinecap="round" />
-					<circle cx="69" cy="102" r="4" className="fill-blue-500" />
+					<path d="M55 74v5m6-12v19m7-25v30m7-23v17m6-12v6" className="stroke-primary-strong" strokeWidth="3" strokeLinecap="round" />
+					<circle cx="69" cy="102" r="4" className="fill-primary-strong" />
 				</g>
 			</svg>
 		</div>

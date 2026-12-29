@@ -109,9 +109,8 @@ class HomeViewModel(private val app: DibeApp) : ViewModel() {
 
     fun setLanguage(code: String) = app.settings.update { it.copy(language = code) }
 
-    // One-shot: the next start skips the free-memory check (after the user chose "Run anyway").
+    // One-shot: the next recording skips the free-memory check (after the user chose "Run anyway").
     private var forceNext = false
-    private var lastFile: Uri? = null
 
     fun startRecording(source: AudioSource, projection: Intent?) {
         sessions.startRecording(source, projection, forceNext)
@@ -119,9 +118,7 @@ class HomeViewModel(private val app: DibeApp) : ViewModel() {
     }
 
     fun transcribe(uri: Uri) {
-        lastFile = uri
-        if (!sessions.transcribeFile(uri, forceNext)) _effects.trySend(HomeEffect.FileBusy)
-        forceNext = false
+        if (!sessions.transcribeFile(uri)) _effects.trySend(HomeEffect.FileBusy)
     }
 
     /** A recording retried this way still goes through the permission/consent starter. */
@@ -131,9 +128,8 @@ class HomeViewModel(private val app: DibeApp) : ViewModel() {
     }
 
     fun runFileAnyway() {
-        val uri = lastFile ?: return
-        armRunAnyway()
-        transcribe(uri)
+        val job = sessions.fileJob.value ?: return
+        if (!sessions.transcribeFile(job.uri ?: return, force = true, job.targetId)) _effects.trySend(HomeEffect.FileBusy)
     }
 
     fun cancelFile() = sessions.cancelFile()

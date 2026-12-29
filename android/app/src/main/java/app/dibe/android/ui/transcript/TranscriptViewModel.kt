@@ -11,9 +11,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.dibe.android.DibeApp
 import app.dibe.android.R
-import app.dibe.android.ai.AiException
-import app.dibe.android.ai.VisualPass
-import app.dibe.android.data.AiThreadEntry
+import app.dibe.android.ai.AiTaskState
+import app.dibe.android.ai.AiTasks
+import app.dibe.android.ai.VisualKind
 import app.dibe.android.data.TranscriptRecord
 import app.dibe.android.export.ExportContent
 import app.dibe.android.export.ExportFormat
@@ -23,15 +23,16 @@ import app.dibe.android.service.ACTIVE_FILE_PHASES
 import app.dibe.android.service.FilePhase
 import app.dibe.android.service.Sessions
 import app.dibe.android.service.autoTitle
-import app.dibe.android.ui.settings.aiErrorText
 import app.dibe.android.ui.settings.isReady
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -42,7 +43,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.util.Locale
 
 data class TranscriptUiState(
     val loading: Boolean = true,
@@ -50,18 +50,17 @@ data class TranscriptUiState(
     val player: AudioPlayer? = null,
     val aiReady: Boolean = false,
     val aiPreset: String = "summary",
-    val summarizing: Boolean = false,
-    /** The summary is shown; its charts are still being drawn. */
-    val visualizing: Boolean = false,
-    @StringRes val summaryError: Int? = null,
-    /** The question whose answer is on its way. */
-    val asking: String? = null,
-    @StringRes val askError: Int? = null,
-    val failedQuestion: String? = null,
+    /** This project's summary, question and added chart, which run in [AiTasks] and outlive the screen. */
+    val ai: AiTaskState = AiTaskState(),
     val exporting: Boolean = false,
     /** 0..100 while the project's own audio is being transcribed into it. */
     val transcribing: Int? = null,
 ) {
+    val summarizing: Boolean get() = ai.summarizing
+    @get:StringRes val summaryError: Int? get() = ai.summaryError
+    val asking: String? get() = ai.asking
+    @get:StringRes val askError: Int? get() = ai.askError
+    val failedQuestion: String? get() = ai.failedQuestion
     val missing: Boolean get() = !loading && record == null
     val rtl: Boolean get() = record?.let(::transcriptIsRtl) ?: false
     val hasSpeakers: Boolean get() = record?.segments?.any { it.speaker != null } == true
@@ -71,6 +70,8 @@ sealed interface TranscriptEffect {
     data object Deleted : TranscriptEffect
     data class Message(@StringRes val text: Int) : TranscriptEffect
     data class Share(val uri: Uri, val mime: String) : TranscriptEffect
+    /** Attached files a request went without. */
+    data class SkippedFiles(val names: List<String>) : TranscriptEffect
 }
 
 class TranscriptViewModel(private val app: DibeApp, private val handle: SavedStateHandle, private val initialId: String) :
@@ -84,11 +85,13 @@ class TranscriptViewModel(private val app: DibeApp, private val handle: SavedSta
             handle[ID] = value
         }
 
+    /** The id now, which a rename (or a restored process) may have moved past the one the screen was opened with. */
+    val projectId: String get() = id
+
     private val _state = MutableStateFlow(TranscriptUiState())
     val state: StateFlow<TranscriptUiState> = _state.asStateFlow()
     private val _effects = Channel<TranscriptEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
-    private var summaryJob: Job? = null
     /** Format and toggles chosen in the sheet, waiting for the system "save as" picker, which can outlive the process. */
     private var pendingSave: ExportOptions?
         get() = handle.get<Bundle>(PENDING_SAVE)?.toExportOptions()
@@ -123,6 +126,21 @@ class TranscriptViewModel(private val app: DibeApp, private val handle: SavedSta
                     id = now
                     store.read(now)?.let { record -> _state.update { it.copy(record = record) } }
                 }
+            }
+            .launchIn(viewModelScope)
+        // The AI runs app-wide; a finished run saved first, so the record is reread with its ending.
+        combine(app.aiTasks.state, handle.getStateFlow(ID, initialId)) { tasks, now -> now to (tasks[now] ?: AiTaskState()) }
+            .distinctUntilChanged()
+            .onEach { (now, task) ->
+                val record = if (_state.value.loading) null else store.read(now)
+                _state.update { it.copy(ai = task, record = record ?: it.record) }
+            }
+            .launchIn(viewModelScope)
+        app.aiTasks.notices
+            .filter { it.id == id }
+            .onEach { notice ->
+                notice.message?.let { _effects.send(TranscriptEffect.Message(it)) }
+                if (notice.skipped.isNotEmpty()) _effects.send(TranscriptEffect.SkippedFiles(notice.skipped))
             }
             .launchIn(viewModelScope)
     }
@@ -172,68 +190,15 @@ class TranscriptViewModel(private val app: DibeApp, private val handle: SavedSta
     }
 
     /** [preset] differs from the saved one only for this run; a custom prompt is kept for its own preset. */
-    override fun summarize(preset: String) {
-        val record = _state.value.record ?: return
-        summaryJob?.cancel()
-        summaryJob = viewModelScope.launch {
-            _state.update { it.copy(summarizing = true, summaryError = null) }
-            try {
-                val saved = app.settings.settings.value.ai
-                val settings = if (preset == saved.preset) saved else saved.copy(preset = preset, prompt = "")
-                val summary = app.ai.summarize(record, settings, uiLanguage())
-                val updated = store.update(id) { it.copy(summary = summary) }
-                _state.update { it.copy(record = updated) }
-                // A (re)summary also names a project that still has the app's name; the store watcher above shows it.
-                viewModelScope.launch { app.autoTitle(id) }
-                if (VisualPass.appliesTo(preset)) {
-                    _state.update { it.copy(summarizing = false, visualizing = true) }
-                    // Visuals are extra: if this pass fails, the summary above already stands.
-                    val drawn = runCatching { app.ai.visualize(record, summary, settings, uiLanguage()) }
-                        .onFailure { if (it is CancellationException) throw it; Log.w(TAG, "visuals failed", it) }
-                        .getOrNull()
-                    if (drawn != null && drawn != summary) {
-                        val withVisuals = store.update(id) { it.copy(summary = drawn) }
-                        _state.update { it.copy(record = withVisuals) }
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: AiException) {
-                _state.update { it.copy(summaryError = aiErrorText(e.kind)) }
-            } catch (e: IOException) {
-                _effects.send(TranscriptEffect.Message(R.string.transcript_save_failed))
-            } catch (e: Exception) {
-                _state.update { it.copy(summaryError = aiErrorText(null)) }
-            } finally {
-                _state.update { it.copy(summarizing = false, visualizing = false) }
-            }
-        }
-    }
+    override fun summarize(preset: String) = app.aiTasks.summarize(id, preset)
 
-    override fun cancelSummary() {
-        summaryJob?.cancel()
-    }
+    override fun cancelSummary() = app.aiTasks.cancel(id)
 
-    override fun ask(question: String) {
-        val text = question.trim()
-        val record = _state.value.record ?: return
-        if (text.isEmpty() || _state.value.asking != null) return
-        viewModelScope.launch {
-            _state.update { it.copy(asking = text, askError = null, failedQuestion = null) }
-            try {
-                val answer = app.ai.ask(record, text, app.settings.settings.value.ai, uiLanguage())
-                val updated = store.update(id) { it.copy(thread = it.thread.orEmpty() + AiThreadEntry(text, answer)) }
-                _state.update { it.copy(record = updated) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val message = if (e is AiException) aiErrorText(e.kind) else if (e is IOException) R.string.transcript_save_failed else aiErrorText(null)
-                _state.update { it.copy(askError = message, failedQuestion = text) }
-            } finally {
-                _state.update { it.copy(asking = null) }
-            }
-        }
-    }
+    override fun ask(question: String) = app.aiTasks.ask(id, question)
+
+    override fun addVisual(kind: VisualKind, request: String) = app.aiTasks.addVisual(id, kind, request)
+
+    override fun clearVisualResult() = app.aiTasks.clearVisualResult(id)
 
     fun share(options: ExportOptions) {
         val record = _state.value.record ?: return
@@ -359,9 +324,6 @@ class TranscriptViewModel(private val app: DibeApp, private val handle: SavedSta
         const val TAG = "TranscriptViewModel"
         const val ID = "id"
         const val PENDING_SAVE = "pendingSave"
-
-        /** The language name the AI should answer in, e.g. "Hebrew". */
-        fun uiLanguage(): String = Locale.getDefault().getDisplayLanguage(Locale.ENGLISH)
 
         fun fileName(name: String): String =
             name.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_").trim().take(80).ifEmpty { "transcript" }

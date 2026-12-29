@@ -468,8 +468,6 @@
 	"savedProjects": "Zapisane projekty",
 	"deleteAllProjects": "Usuń wszystkie projekty",
 	"deleteAllProjectsInfo": "Usuwa {count} zapisanych projektów z folderu projektów.",
-	"deleteAllProjectsBody": "Usunąć wszystkie {count} zapisanych projektów? Ich transkrypcje i kopie nagrań zostaną usunięte. Tej operacji nie można cofnąć.",
-	"deleteAllProjectsDone": "Usunięto {count} projektów",
 	"deleteAllProjectsFailed": "Nie udało się usunąć {count} projektów",
 	"noProjectsYet": "Nic jeszcze nie zapisano",
 	"resizeSidebar": "Zmień szerokość panelu",

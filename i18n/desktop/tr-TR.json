@@ -468,8 +468,6 @@
 	"savedProjects": "Kaydedilen projeler",
 	"deleteAllProjects": "Tüm projeleri sil",
 	"deleteAllProjectsInfo": "Proje klasöründen {count} kaydedilen projeyi kaldırır.",
-	"deleteAllProjectsBody": "Kaydedilen {count} projenin tümü silinsin mi? Transkriptleri ve ses kopyaları kaldırılacak. Bu işlem geri alınamaz.",
-	"deleteAllProjectsDone": "{count} proje silindi",
 	"deleteAllProjectsFailed": "{count} proje silinemedi",
 	"noProjectsYet": "Henüz hiçbir şey kaydedilmedi",
 	"resizeSidebar": "Kenar çubuğunu yeniden boyutlandır",

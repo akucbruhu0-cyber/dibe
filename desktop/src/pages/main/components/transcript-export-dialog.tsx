@@ -2,6 +2,7 @@ import { Clipboard, Download, Moon, PilcrowLeft, PilcrowRight, StickyNote, Sun }
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useMemo, useRef, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { PrismLight as SyntaxHighlighter } from 'react-syntax-highlighter'
 import jsonLanguage from 'react-syntax-highlighter/dist/esm/languages/prism/json'
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
@@ -378,7 +379,7 @@ export default function TranscriptExportDialog({
 								className={cn('px-5 py-2', theme === 'dark' ? 'bg-[#181818] text-[#ececec]' : 'bg-white text-[#1a1c1f]')}
 								renderRow={(block) => (
 									<div className={cn('prose max-w-none py-2 text-sm', theme === 'dark' && 'prose-invert')}>
-										<Markdown>{block}</Markdown>
+										<Markdown remarkPlugins={[remarkGfm]}>{block}</Markdown>
 									</div>
 								)}
 							/>

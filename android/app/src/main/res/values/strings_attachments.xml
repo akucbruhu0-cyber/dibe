@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files attached to a recording, for the AI to read. -->
+<resources>
+    <string name="attachments_attach">Attach files</string>
+    <string name="attachments_remove">Remove %1$s</string>
+    <string name="attachments_unsupported">%1$s can\'t be attached. Attach an image, a PDF or a text file.</string>
+    <string name="attachments_pdf_unsupported">Ollama can\'t read PDF files. Attach the text as a .txt file, or switch to Claude, OpenAI or Gemini in settings.</string>
+    <string name="attachments_too_large">%1$s is larger than %2$d MB.</string>
+    <string name="attachments_read_failed">Couldn\'t read %1$s</string>
+    <string name="attachments_skipped">Not sent to the model: %1$s</string>
+    <string name="attachments_too_long">The attached files are too long for this model\'s context. Remove a file, or raise the context size in settings.</string>
+</resources>

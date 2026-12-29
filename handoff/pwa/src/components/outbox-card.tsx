@@ -16,7 +16,7 @@ interface Props {
 }
 
 /** "3 minutes ago" in the browser's locale, without pulling in a date library. */
-function relativeTime(timestamp: number): string {
+export function relativeTime(timestamp: number): string {
 	const seconds = Math.round((timestamp - Date.now()) / 1000)
 	const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
 		['second', 60],

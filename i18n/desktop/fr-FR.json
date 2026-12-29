@@ -468,8 +468,6 @@
 	"savedProjects": "Projets enregistrés",
 	"deleteAllProjects": "Supprimer tous les projets",
 	"deleteAllProjectsInfo": "Supprime {count} projet(s) enregistré(s) du dossier des projets.",
-	"deleteAllProjectsBody": "Supprimer tous les {count} projet(s) enregistré(s) ? Leurs transcriptions et copies de l'audio seront supprimées. Cette action est irréversible.",
-	"deleteAllProjectsDone": "{count} projet(s) supprimé(s)",
 	"deleteAllProjectsFailed": "Impossible de supprimer {count} projet(s)",
 	"noProjectsYet": "Rien d'enregistré pour le moment",
 	"resizeSidebar": "Redimensionner la barre latérale",

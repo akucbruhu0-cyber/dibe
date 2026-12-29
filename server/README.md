@@ -74,7 +74,7 @@ Using port 0 lets the OS assign a free port automatically.
 When ready, vibe-server prints a single machine-readable line to stdout:
 
 ```json
-{ "status": "ready", "port": 52341 }
+{ "status": "ready", "port": 52341, "version": "0.6.3", "commit": "a26145d6" }
 ```
 
 This is intended for parent processes to detect readiness and discover the bound port.

@@ -1,4 +1,4 @@
-import { visualDirection, type Visual } from './visuals'
+import { flowNotes, visualDirection, type Visual } from './visuals'
 
 /**
  * A summary's visual as one standalone SVG, labels included, for files: inline in HTML (and so in the
@@ -6,7 +6,8 @@ import { visualDirection, type Visual } from './visuals'
  * stay real text in the embedded font.
  */
 
-const PALETTE = ['#007AFF', '#FF3B30', '#34C759', '#FF9500', '#AF52DE', '#5AC8FA', '#FF2D55', '#FFCC00']
+// Brand-derived, and no red: red is recording.
+const PALETTE = ['#1E6A2E', '#3E8ED0', '#E8963F', '#8B74E0', '#2FA58F', '#D9669B', '#7DBB5A', '#4D6656']
 const colorOf = (index: number, own?: string | null) => own ?? PALETTE[index % PALETTE.length]
 
 export const SVG_WIDTH = 640
@@ -140,8 +141,14 @@ function flow(c: Canvas, visual: Of<'flow'>, y: number) {
 			y += 24
 		}
 		const color = colorOf(level)
-		// Boxes of one layer side by side, wrapping onto more rows when they don't fit.
-		const boxes = names.map((name) => ({ name, width: Math.min(widthOf(name, size) + 28, INNER) }))
+		// Boxes of one layer side by side, wrapping onto more rows when they don't fit. A box holds the
+		// branch label that leads to it (small, above) and its arrows back (small, below).
+		const boxes = names.map((name) => {
+			const { into, back } = flowNotes(visual, name, level)
+			const notes = [...(into ? [into] : []), ...back]
+			const width = Math.min(Math.max(widthOf(name, size), ...notes.map((note) => widthOf(note, 11))) + 28, INNER)
+			return { name, into, back, width, height: 36 + notes.length * 15 }
+		})
 		const rows: (typeof boxes)[] = [[]]
 		for (const box of boxes) {
 			const row = rows[rows.length - 1]
@@ -153,11 +160,22 @@ function flow(c: Canvas, visual: Of<'flow'>, y: number) {
 			const total = row.reduce((sum, b) => sum + b.width, 0) + (row.length - 1) * 8
 			let from = (SVG_WIDTH - total) / 2
 			for (const box of row) {
-				c.rect(from, y, box.width, 36, `rx="12" fill="${color}1f" stroke="${color}" stroke-opacity="0.6"`)
-				c.text(c.rtl ? SVG_WIDTH - from - box.width / 2 : from + box.width / 2, y + 23, box.name, { size, center: true })
+				c.rect(from, y, box.width, box.height, `rx="12" fill="${color}1f" stroke="${color}" stroke-opacity="0.6"`)
+				const mid = c.rtl ? SVG_WIDTH - from - box.width / 2 : from + box.width / 2
+				let line = y + 8
+				if (box.into) {
+					c.text(mid, line + 11, box.into, { size: 11, fill: c.ink.muted, center: true })
+					line += 15
+				}
+				c.text(mid, line + 15, box.name, { size, center: true })
+				line += 20
+				for (const note of box.back) {
+					c.text(mid, line + 11, note, { size: 11, fill: c.ink.muted, center: true })
+					line += 15
+				}
 				from += box.width + 8
 			}
-			y += 36 + 8
+			y += Math.max(...row.map((b) => b.height)) + 8
 		}
 	})
 	return y
@@ -191,26 +209,6 @@ function tree(c: Canvas, visual: Of<'tree'>, y: number) {
 	return y
 }
 
-function compare(c: Canvas, visual: Of<'compare'>, y: number) {
-	visual.rows.forEach((row, i) => {
-		const color = colorOf(i)
-		// The text first, on its own layer, so the card under it can be sized to it.
-		const text = new Canvas(c.rtl, c.ink)
-		let bottom = text.block(PAD + 16, y + 6, row[0], INNER - 24, { weight: 700, fill: color })
-		row.slice(1).forEach((cell, col) => {
-			if (!cell.trim()) return
-			bottom = text.block(PAD + 16, bottom + 2, visual.header[col + 1], INNER - 24, { size: 12, fill: c.ink.muted })
-			bottom = text.block(PAD + 16, bottom, cell, INNER - 24)
-		})
-		bottom += 10
-		c.rect(PAD, y, INNER, bottom - y, `rx="10" fill="${c.ink.line}" fill-opacity="0.35"`)
-		c.rect(PAD, y, 4, bottom - y, `fill="${color}"`)
-		c.parts.push(...text.parts)
-		y = bottom + 10
-	})
-	return y
-}
-
 /** The visual as an SVG document, and its size in CSS pixels. */
 export function visualToSvg(visual: Visual, ink: SvgInk = LIGHT_INK): { svg: string; width: number; height: number } {
 	const c = new Canvas(visualDirection(visual) === 'rtl', ink)
@@ -228,9 +226,6 @@ export function visualToSvg(visual: Visual, ink: SvgInk = LIGHT_INK): { svg: str
 			break
 		case 'tree':
 			y = tree(c, visual, y)
-			break
-		case 'compare':
-			y = compare(c, visual, y)
 			break
 	}
 	const height = Math.ceil(y + PAD - 8)

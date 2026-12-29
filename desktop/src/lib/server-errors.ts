@@ -9,12 +9,14 @@ export const serverErrorCodes = {
 	GPU_OUT_OF_MEMORY: 'gpu_out_of_memory',
 	/** System memory ran out, so the CPU would fail the same way. */
 	OUT_OF_MEMORY: 'out_of_memory',
+	/** The app's own: ffmpeg refused the command of settings, audio processing. */
+	CUSTOM_COMMAND_FAILED: 'custom_command_failed',
 	INTERNAL_ERROR: 'internal_error',
 } as const
 
-type UserErrorCode = typeof serverErrorCodes.INVALID_AUDIO | typeof serverErrorCodes.INVALID_REQUEST
+type UserErrorCode = typeof serverErrorCodes.INVALID_AUDIO | typeof serverErrorCodes.INVALID_REQUEST | typeof serverErrorCodes.CUSTOM_COMMAND_FAILED
 
-const userErrorCodes: Set<UserErrorCode> = new Set([serverErrorCodes.INVALID_AUDIO, serverErrorCodes.INVALID_REQUEST])
+const userErrorCodes: Set<UserErrorCode> = new Set([serverErrorCodes.INVALID_AUDIO, serverErrorCodes.INVALID_REQUEST, serverErrorCodes.CUSTOM_COMMAND_FAILED])
 
 export function isUserError(code: string): code is UserErrorCode {
 	return userErrorCodes.has(code as UserErrorCode)

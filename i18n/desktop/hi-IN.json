@@ -468,8 +468,6 @@
 	"savedProjects": "सहेजे गए प्रोजेक्ट",
 	"deleteAllProjects": "सभी प्रोजेक्ट हटाएँ",
 	"deleteAllProjectsInfo": "प्रोजेक्ट फ़ोल्डर से {count} सहेजे गए प्रोजेक्ट हटाता है।",
-	"deleteAllProjectsBody": "सभी {count} सहेजे गए प्रोजेक्ट हटाएँ? उनके ट्रांसक्रिप्ट और ऑडियो कॉपी हट जाएँगी। इसे वापस नहीं लाया जा सकता।",
-	"deleteAllProjectsDone": "{count} प्रोजेक्ट हटाए गए",
 	"deleteAllProjectsFailed": "{count} प्रोजेक्ट हटाए नहीं जा सके",
 	"noProjectsYet": "अभी तक कुछ भी सहेजा नहीं गया",
 	"resizeSidebar": "साइडबार का आकार बदलें",

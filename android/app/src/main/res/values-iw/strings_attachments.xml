@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files attached to a recording, for the AI to read. -->
+<resources>
+    <string name="attachments_attach">צירוף קבצים</string>
+    <string name="attachments_remove">הסרת %1$s</string>
+    <string name="attachments_unsupported">אי אפשר לצרף את %1$s. אפשר לצרף תמונה, PDF או קובץ טקסט.</string>
+    <string name="attachments_pdf_unsupported">Ollama לא קורא קובצי PDF. אפשר לצרף את הטקסט כקובץ txt, או לעבור ל-Claude, OpenAI או Gemini בהגדרות.</string>
+    <string name="attachments_too_large">הקובץ %1$s גדול מ-%2$d MB.</string>
+    <string name="attachments_read_failed">לא ניתן לקרוא את %1$s</string>
+    <string name="attachments_skipped">לא נשלחו למודל: %1$s</string>
+    <string name="attachments_too_long">הקבצים המצורפים ארוכים מדי לחלון ההקשר של המודל. אפשר להסיר קובץ, או להגדיל את חלון ההקשר בהגדרות.</string>
+</resources>

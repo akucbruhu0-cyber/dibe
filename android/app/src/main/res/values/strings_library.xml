@@ -8,7 +8,6 @@
     <string name="lib_copy">Copy</string>
     <string name="lib_delete">Delete</string>
     <string name="lib_delete_title">Delete transcript?</string>
-    <string name="lib_delete_body">“%1$s” and its recording will be removed from this phone. This can\'t be undone.</string>
     <string name="lib_done">Done</string>
     <string name="lib_more_actions">More options</string>
     <string name="lib_more_actions_for">More options for %1$s</string>
@@ -196,5 +195,6 @@
     <string name="models_action_failed">Something went wrong. Try again.</string>
     <string name="transcript_busy_transcribing">This transcript\'s audio is being transcribed into it. Rename or delete it when that\'s done.</string>
     <string name="transcript_untranscribed">This recording was saved without text (the app closed while it was recording).</string>
+    <string name="transcript_failed">Transcribing this recording failed, so its text is missing or incomplete.</string>
     <string name="transcript_transcribe_now">Transcribe it now</string>
 </resources>

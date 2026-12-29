@@ -70,16 +70,14 @@ pub(in crate::server) async fn load_model(State(state): State<AppState>, Json(re
         return response;
     }
     let mut model = state.unload_timeout.acquire(state.inner.clone()).await;
-    let gpu_device = request.gpu_device.unwrap_or(-1);
-    match model.load_model(&request.path, gpu_device, request.no_gpu) {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(ModelStatusResponse {
-                status: "loaded",
-                model: model.model_name.clone(),
-            }),
-        )
-            .into_response(),
+    let load = move || {
+        let gpu_device = request.gpu_device.unwrap_or(-1);
+        model.load_model(&request.path, gpu_device, request.no_gpu)?;
+        anyhow::Ok(model.model_name.clone())
+    };
+    let loaded = tokio::task::spawn_blocking(load).await;
+    match loaded.map_err(anyhow::Error::from).and_then(|loaded| loaded) {
+        Ok(model) => (StatusCode::OK, Json(ModelStatusResponse { status: "loaded", model })).into_response(),
         Err(err) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             crate::server::engine_error_code(&err),

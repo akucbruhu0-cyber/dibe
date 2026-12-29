@@ -1,6 +1,7 @@
 /**
- * The phone's whole handoff state machine: pairing, what the desktop can do,
- * the durable outbox, recording, and one send attempt end to end.
+ * The phone's whole handoff state machine: pairing, the durable outbox,
+ * recording, and one send attempt end to end. What the desktop can do lives in
+ * `use-capabilities.ts`.
  *
  * It lives apart from `App.tsx` so the component is only markup. Everything
  * here is behaviour that has to survive a backgrounded tab, a dropped relay
@@ -9,34 +10,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
-import {
-	clearPeer,
-	fetchCapabilities,
-	getClient,
-	LANG_KEY,
-	loadPeer,
-	normalizeEvent,
-	parsePairingHash,
-	resolvePeer,
-	savePeer,
-	type Capabilities,
-	type HandoffError,
-	type HandoffEvent,
-	type Peer,
-} from '~/lib/handoff'
-import { canRecord, filenameFor, formatSize, pickMimeType } from '~/lib/recorder'
+import { clearPeer, getClient, loadPeer, normalizeEvent, parsePairingHash, resolvePeer, savePeer, type HandoffEvent, type Peer } from '~/lib/handoff'
+import { canRecord, filenameFor, formatSize, pickMimeType, STOP_RESERVE_BYTES } from '~/lib/recorder'
 import {
 	addRecording,
 	blobFor,
 	deleteEntry,
 	getEntry,
+	holdsUnsaved,
 	isStoragePersisted,
 	listOutbox,
 	markAttempt,
-	OutboxFullError,
+	outboxRoom,
 	requestPersistentStorage,
 	type OutboxSummary,
 } from '~/lib/outbox'
+import { useCapabilities } from '~/lib/use-capabilities'
 import { useWakeLock } from '~/lib/use-wake-lock'
 
 export type Phase = 'idle' | 'recording' | 'sending' | 'done' | 'failed'
@@ -46,12 +35,16 @@ export interface Failure {
 	message: string
 }
 
+/** One try at sending a recording, compared by identity. */
+interface Attempt {
+	entryId: string
+}
+
 /** How long to wait for the desktop after the page returns to the foreground. */
 const STALL_GRACE_MS = 20_000
 
 export function useHandoffSession() {
 	const [peer, setPeer] = useState<Peer | null>(null)
-	const [lang, setLang] = useState('')
 	const [phase, setPhase] = useState<Phase>('idle')
 	const [elapsed, setElapsed] = useState(0)
 	const [status, setStatus] = useState('')
@@ -61,24 +54,27 @@ export function useHandoffSession() {
 	const [failure, setFailure] = useState<Failure | null>(null)
 	const [copied, setCopied] = useState(false)
 	const [savedPath, setSavedPath] = useState<string | null>(null)
-	const [sizeWarning, setSizeWarning] = useState(false)
+	// The limit the recording is getting close to, or null while it is far off.
+	const [sizeWarning, setSizeWarning] = useState<number | null>(null)
 	const [loadingModel, setLoadingModel] = useState(false)
 	// Durable queue of recordings that the desktop has not confirmed yet.
 	const [outbox, setOutbox] = useState<OutboxSummary[]>([])
 	const [persisted, setPersisted] = useState(true)
+	// The recording the status card is about: being sent, or the one that failed.
 	const [activeId, setActiveId] = useState<string | null>(null)
-
-	// What the desktop says it can do. Never assumed locally.
-	const [capabilities, setCapabilities] = useState<Capabilities | null>(null)
-	const [capabilitiesError, setCapabilitiesError] = useState<HandoffError | null>(null)
-	const [capabilitiesLoading, setCapabilitiesLoading] = useState(false)
 
 	const recorderRef = useRef<MediaRecorder | null>(null)
 	const chunksRef = useRef<BlobPart[]>([])
 	const bytesRef = useRef(0)
 	const blobRef = useRef<Blob | null>(null)
 	const segmentsRef = useRef<string[]>([])
-	const sendingRef = useRef(false)
+	// The send in progress. Replacing it gives up on that send for good: the old
+	// one sees it is no longer current and stops, whatever starts next.
+	const attemptRef = useRef<Attempt | null>(null)
+	// Uploads the wasm client may still be working on, given up on or not.
+	const uploadsRef = useRef(new Set<Attempt>())
+	const activeIdRef = useRef<string | null>(null)
+	const phaseRef = useRef<Phase>('idle')
 	const langRef = useRef('')
 	const maxBytesRef = useRef(0)
 	const peerRef = useRef<Peer | null>(null)
@@ -86,15 +82,17 @@ export function useHandoffSession() {
 	// Last time the desktop said anything, used to notice a dropped relay.
 	const lastEventAtRef = useRef(0)
 	const stallTimerRef = useRef<number | null>(null)
-	const abandonedRef = useRef(false)
 
 	const { acquire, release, reacquireIfWanted } = useWakeLock()
+	const secure = typeof window !== 'undefined' && window.isSecureContext
+	const { capabilities, capabilitiesError, capabilitiesLoading, refreshCapabilities, forgetCapabilities, lang, onLangChange } = useCapabilities(peer, secure)
 
 	langRef.current = lang
 	peerRef.current = peer
+	activeIdRef.current = activeId
+	phaseRef.current = phase
 	maxBytesRef.current = capabilities?.maxAudioBytes ?? 0
 
-	const secure = typeof window !== 'undefined' && window.isSecureContext
 	const recordable = canRecord()
 
 	/* ---------------------------------------------------------- pairing --- */
@@ -116,47 +114,10 @@ export function useHandoffSession() {
 
 		if (!adopt()) setPeer(loadPeer())
 
-		try {
-			setLang(localStorage.getItem(LANG_KEY) ?? '')
-		} catch {
-			/* private mode */
-		}
-
 		const onHashChange = () => adopt()
 		window.addEventListener('hashchange', onHashChange)
 		return () => window.removeEventListener('hashchange', onHashChange)
 	}, [])
-
-	/* ----------------------------------------------------- capabilities --- */
-
-	const refreshCapabilities = useCallback(async (target: Peer) => {
-		setCapabilitiesLoading(true)
-		setCapabilitiesError(null)
-		const result = await fetchCapabilities(target)
-		if (result.type === 'error') {
-			setCapabilities(null)
-			setCapabilitiesError(result)
-		} else {
-			setCapabilities(result)
-			// A language saved from an earlier model may not exist on this one.
-			setLang((current) => {
-				if (!current) return current
-				if (result.languages.includes(current)) return current
-				try {
-					localStorage.removeItem(LANG_KEY)
-				} catch {
-					/* private mode */
-				}
-				return ''
-			})
-		}
-		setCapabilitiesLoading(false)
-	}, [])
-
-	useEffect(() => {
-		if (!peer || !secure) return
-		void refreshCapabilities(peer)
-	}, [peer, secure, refreshCapabilities])
 
 	/* ------------------------------------------------------------ timer --- */
 
@@ -187,9 +148,8 @@ export function useHandoffSession() {
 		const resumedAt = Date.now()
 		stallTimerRef.current = window.setTimeout(() => {
 			stallTimerRef.current = null
-			if (!sendingRef.current || lastEventAtRef.current >= resumedAt) return
-			abandonedRef.current = true
-			sendingRef.current = false
+			if (!attemptRef.current || lastEventAtRef.current >= resumedAt) return
+			attemptRef.current = null
 			release()
 			setLoadingModel(false)
 			setStatus('')
@@ -216,70 +176,77 @@ export function useHandoffSession() {
 	const send = useCallback(
 		async (entryId: string) => {
 			const currentPeer = peerRef.current
-			if (!currentPeer || sendingRef.current) return
+			if (!currentPeer || attemptRef.current) return
 
-			const entry = await getEntry(entryId)
-			if (!entry) {
-				await refreshOutbox()
-				return
-			}
-			const blob = blobFor(entry)
-			blobRef.current = blob
-
-			// Refuse an upload the desktop is going to reject on arrival — no point
-			// burning cellular data on it. A missing or zero cap means "unknown".
-			const cap = maxBytesRef.current
-			if (cap > 0 && blob.size > cap) {
-				release()
-				setFailure({
-					code: 'too_large',
-					message: `This recording is ${formatSize(blob.size)}, over your desktop's ${formatSize(cap)} limit. It was not uploaded — record a shorter take.`,
-				})
-				setPhase('failed')
-				setStatus('')
-				return
-			}
-
-			sendingRef.current = true
-			abandonedRef.current = false
-			lastEventAtRef.current = Date.now()
-			// Retry starts an operation with no recording in progress, so take the
-			// lock here too; acquire() is idempotent when we already hold it.
-			void acquire()
-			segmentsRef.current = []
-			setTranscript('')
-			setFailure(null)
-			setUploadPct(0)
-			setTranscribePct(null)
-			setSavedPath(null)
-			setLoadingModel(false)
+			// Claimed before the first await: two retry triggers firing together
+			// must not both send, and a discard must be able to stop this one.
+			const attempt: Attempt = { entryId }
+			const isCurrent = () => attemptRef.current === attempt
+			attemptRef.current = attempt
 			setActiveId(entryId)
-			setPhase('sending')
-			setStatus('Connecting to your desktop…')
-
-			const mime = entry.mime || blob.type || 'application/octet-stream'
-			const filename = entry.filename
-			// The language chosen when the recording was made travels with it, so a
-			// queued recording is not retried under a language picked later.
-			const wireLang = entry.lang
 
 			try {
+				const entry = await getEntry(entryId)
+				if (!isCurrent()) return
+				if (!entry) {
+					setActiveId(null)
+					return
+				}
+				const blob = blobFor(entry)
+				blobRef.current = blob
+
+				// Refuse an upload the desktop is going to reject on arrival — no point
+				// burning cellular data on it. A missing or zero cap means "unknown".
+				const cap = maxBytesRef.current
+				if (cap > 0 && blob.size > cap) {
+					setFailure({
+						code: 'too_large',
+						message: `This recording is ${formatSize(blob.size)}, over your desktop's ${formatSize(cap)} limit. It was not uploaded — record a shorter take.`,
+					})
+					setPhase('failed')
+					setStatus('')
+					return
+				}
+
+				lastEventAtRef.current = Date.now()
+				// Retry starts an operation with no recording in progress, so take the
+				// lock here too; acquire() is idempotent when we already hold it.
+				void acquire()
+				segmentsRef.current = []
+				setTranscript('')
+				setFailure(null)
+				setUploadPct(0)
+				setTranscribePct(null)
+				setSavedPath(null)
+				setLoadingModel(false)
+				setPhase('sending')
+				setStatus('Connecting to your desktop…')
+
+				const mime = entry.mime || blob.type || 'application/octet-stream'
+				const filename = entry.filename
+				// The language chosen when the recording was made travels with it, so a
+				// queued recording is not retried under a language picked later.
+				const wireLang = entry.lang
+
 				const client = await getClient()
 				const bytes = new Uint8Array(await blob.arrayBuffer())
 				const authorized = await resolvePeer(client, currentPeer)
+				if (!isCurrent()) return
 				setStatus(`Sending ${formatSize(bytes.length)}…`)
 
 				const stream = client.send_recording(authorized.endpointId, authorized.token, filename, mime, wireLang, false, bytes)
+				uploadsRef.current.add(attempt)
 				const reader = stream.getReader()
 
 				for (;;) {
 					const { value, done } = await reader.read()
+					if (done) uploadsRef.current.delete(attempt)
+					// A stalled operation was already reported to the user; do not
+					// resurrect it if the connection limps back to life.
+					if (!isCurrent()) return
 					if (done) break
 					const event = normalizeEvent(value) as HandoffEvent | null
 					if (!event) continue
-					// A stalled operation was already reported to the user; do not
-					// resurrect it if the connection limps back to life.
-					if (abandonedRef.current) break
 					lastEventAtRef.current = Date.now()
 
 					switch (event.type) {
@@ -319,6 +286,7 @@ export function useHandoffSession() {
 							// Confirmed terminal success: the only point at which the
 							// recording may be dropped from durable storage.
 							void deleteEntry(entryId).then(refreshOutbox)
+							setActiveId(null)
 							setLoadingModel(false)
 							if (typeof event.text === 'string') setTranscript(event.text.trim())
 							if (typeof event.savedPath === 'string' && event.savedPath) setSavedPath(event.savedPath)
@@ -346,26 +314,31 @@ export function useHandoffSession() {
 					return 'failed'
 				})
 			} catch (err) {
+				uploadsRef.current.delete(attempt)
+				if (!isCurrent()) return
 				const message = err instanceof Error ? err.message : String(err)
 				void markAttempt(entryId, message).then(refreshOutbox)
 				setFailure({ code: 'transport', message })
 				setPhase('failed')
 				setStatus('')
 			} finally {
-				sendingRef.current = false
-				setActiveId(null)
-				clearStallTimer()
-				// Backstop: covers the transport catch, a stream that ends without a
-				// terminal event, and any path the cases above missed.
-				release()
-				void refreshOutbox()
+				// `activeId` stays: after a failure, Retry and Discard are about it.
+				if (isCurrent()) {
+					attemptRef.current = null
+					clearStallTimer()
+					// Backstop: covers the transport catch, a stream that ends without a
+					// terminal event, and any path the cases above missed.
+					release()
+					void refreshOutbox()
+				}
 			}
 		},
 		[refreshOutbox, release, acquire, clearStallTimer],
 	)
 
 	/**
-	 * Attempt the oldest pending recording. Deliberately sequential and
+	 * Attempt the recording on the status card, or else the oldest pending one, so
+	 * Retry and Discard never come to mean another one. Deliberately sequential and
 	 * re-entrancy guarded: two sends would fight over one relay connection.
 	 *
 	 * Background Sync would be the natural home for this, but Safari/iOS does
@@ -375,12 +348,12 @@ export function useHandoffSession() {
 	 * network coming back.
 	 */
 	const pumpOutbox = useCallback(async () => {
-		if (sendingRef.current || recorderRef.current) return
+		if (attemptRef.current || recorderRef.current) return
 		if (!peerRef.current) return
 		try {
 			const entries = await listOutbox()
 			if (entries.length === 0) return
-			await send(entries[0].id)
+			await send((entries.find((entry) => entry.id === activeIdRef.current) ?? entries[0]).id)
 		} catch {
 			/* storage unavailable */
 		}
@@ -417,10 +390,20 @@ export function useHandoffSession() {
 		setUploadPct(null)
 		setTranscribePct(null)
 		setSavedPath(null)
-		setSizeWarning(false)
+		setSizeWarning(null)
+		setActiveId(null)
 		blobRef.current = null
 		chunksRef.current = []
 		bytesRef.current = 0
+
+		// What cannot be saved is never sent, so the free space on the phone limits
+		// a recording just as the desktop's cap does.
+		const room = outboxRoom(outbox)
+		if (room <= STOP_RESERVE_BYTES) {
+			setFailure({ code: 'outbox_full', message: 'There is no room for another unsent recording. Send or delete one before recording again.' })
+			setPhase('failed')
+			return
+		}
 
 		let stream: MediaStream
 		try {
@@ -446,19 +429,19 @@ export function useHandoffSession() {
 			chunksRef.current.push(event.data)
 			bytesRef.current += event.data.size
 
-			// Warn as the recording approaches the desktop's cap, and stop at it
+			// Warn as the recording approaches the limit, and stop just before it
 			// rather than letting the user keep talking into an upload that would
 			// be refused on arrival.
-			const limit = maxBytesRef.current
-			if (limit > 0) {
-				if (bytesRef.current >= limit) {
-					toast.warning('Size limit reached', {
-						description: `Your desktop accepts at most ${formatSize(limit)}. Sending what was recorded so far.`,
-					})
-					if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop()
-				} else if (bytesRef.current >= limit * 0.8) {
-					setSizeWarning(true)
-				}
+			const limit = Math.min(maxBytesRef.current || Infinity, room)
+			if (bytesRef.current + STOP_RESERVE_BYTES >= limit) {
+				// The last chunk arrives here too, after the recorder stopped.
+				if (recorder.state === 'inactive') return
+				toast.warning('Size limit reached', {
+					description: `This recording can be at most ${formatSize(limit)}. Sending what was recorded so far.`,
+				})
+				recorder.stop()
+			} else if (bytesRef.current >= limit * 0.8) {
+				setSizeWarning(limit)
 			}
 		}
 
@@ -498,23 +481,17 @@ export function useHandoffSession() {
 			// or a closed tab mid-upload still leaves the recording recoverable.
 			void (async () => {
 				setStatus('Saving recording…')
-				try {
-					const summary = await addRecording({ blob, filename: filenameFor(type), mime: type, lang: langRef.current || null })
-					await refreshOutbox()
-					await send(summary.id)
-				} catch (err) {
-					release()
-					const full = err instanceof OutboxFullError
-					setFailure({
-						code: full ? 'outbox_full' : 'storage',
-						message: full
-							? err.message
-							: `The recording could not be saved on this device: ${err instanceof Error ? err.message : String(err)}. It is still in memory — do not close this tab.`,
+				const saved = await addRecording({ blob, filename: filenameFor(type), mime: type, lang: langRef.current || null })
+				if (saved.unsaved) {
+					toast.warning('Could not save the recording on this phone', {
+						description: `${saved.unsaved} Keep this page open until it is sent.`,
+						duration: 20_000,
 					})
-					setPhase('failed')
-					setStatus('')
-					await refreshOutbox()
 				}
+				await refreshOutbox()
+				// Unpaired while recording: it waits for the next pairing.
+				if (peerRef.current) await send(saved.id)
+				else setStatus('')
 			})()
 		}
 
@@ -529,7 +506,7 @@ export function useHandoffSession() {
 		setElapsed(0)
 		setPhase('recording')
 		void acquire()
-	}, [acquire, release, send, refreshOutbox])
+	}, [acquire, release, send, refreshOutbox, outbox])
 
 	const stopRecording = useCallback(() => {
 		const recorder = recorderRef.current
@@ -554,7 +531,7 @@ export function useHandoffSession() {
 					toast.warning('Recording stopped', {
 						description: 'iOS suspends the microphone when the app is not on screen, so we sent what we had.',
 					})
-				} else if (sendingRef.current) {
+				} else if (attemptRef.current) {
 					toast.warning('Keep this screen open', {
 						description: 'The transcript is arriving over a live connection. Leaving the app can drop it.',
 					})
@@ -564,7 +541,7 @@ export function useHandoffSession() {
 
 			// Back on screen: the spec dropped our lock, so take it back.
 			reacquireIfWanted()
-			if (sendingRef.current) armStallTimer()
+			if (attemptRef.current) armStallTimer()
 			else void pumpOutbox()
 		}
 		document.addEventListener('visibilitychange', onVisibility)
@@ -583,12 +560,33 @@ export function useHandoffSession() {
 		}
 	}, [transcript])
 
-	const onDiscard = useCallback(() => {
+	/** Delete a recording for good: from the phone, and from any send of it. */
+	const discardEntry = useCallback(
+		async (id: string) => {
+			if (attemptRef.current?.entryId === id) attemptRef.current = null
+			try {
+				await deleteEntry(id)
+			} catch (err) {
+				toast.error('Could not delete the recording', { description: err instanceof Error ? err.message : String(err) })
+				return
+			}
+			await refreshOutbox()
+			// ponytail: the wasm client cannot abort an upload (cancelling its stream
+			// only drops the progress events), so end the connection by reloading. Not
+			// while another recording is made, sent or read, or lives only in this page;
+			// needs an abort in wasm.
+			const uploading = [...uploadsRef.current].some((upload) => upload.entryId === id)
+			if (uploading && !holdsUnsaved() && (phaseRef.current === 'idle' || phaseRef.current === 'failed')) location.reload()
+		},
+		[refreshOutbox],
+	)
+
+	/** Back to the start screen. Recordings waiting in the outbox stay there. */
+	const reset = useCallback(() => {
 		// Stopping and discarding without sending must not leave the screen awake.
 		release()
 		clearStallTimer()
-		abandonedRef.current = true
-		if (activeId) void deleteEntry(activeId).then(refreshOutbox)
+		attemptRef.current = null
 		blobRef.current = null
 		segmentsRef.current = []
 		setTranscript('')
@@ -597,36 +595,34 @@ export function useHandoffSession() {
 		setUploadPct(null)
 		setTranscribePct(null)
 		setSavedPath(null)
-		setSizeWarning(false)
+		setSizeWarning(null)
 		setLoadingModel(false)
 		setActiveId(null)
 		setPhase('idle')
-	}, [activeId, refreshOutbox, release, clearStallTimer])
+	}, [release, clearStallTimer])
+
+	const onDiscard = useCallback(() => {
+		if (activeId) void discardEntry(activeId)
+		reset()
+	}, [activeId, discardEntry, reset])
 
 	const onUnpair = useCallback(() => {
+		// The microphone must not stay on behind the unpaired screen.
+		stopRecording()
 		clearPeer()
 		setPeer(null)
-		setCapabilities(null)
-		setCapabilitiesError(null)
-		onDiscard()
-	}, [onDiscard])
-
-	const onLangChange = useCallback((value: string) => {
-		setLang(value)
-		try {
-			if (value) localStorage.setItem(LANG_KEY, value)
-			else localStorage.removeItem(LANG_KEY)
-		} catch {
-			/* private mode */
-		}
-	}, [])
+		forgetCapabilities()
+		reset()
+	}, [forgetCapabilities, reset, stopRecording])
 
 	/** Drop a queued recording the user does not want to send. */
 	const discardQueued = useCallback(
 		(id: string) => {
-			void deleteEntry(id).then(refreshOutbox)
+			// The one on the status card takes its card with it.
+			if (id === activeId) onDiscard()
+			else void discardEntry(id)
 		},
-		[refreshOutbox],
+		[activeId, onDiscard, discardEntry],
 	)
 
 	return {

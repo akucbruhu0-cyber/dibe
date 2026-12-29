@@ -3,10 +3,11 @@ import { ArrowDown, RotateCcw, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { m } from '~/paraglide/messages.js'
 import { cn } from '~/lib/style'
-import { visualDirection, type Visual } from '~/lib/visuals'
+import { flowNotes, visualDirection, type Visual } from '~/lib/visuals'
 
 /** Distinct in light and dark; a row's own `#hex` wins. Same order as the Android app. */
-const PALETTE = ['#007AFF', '#FF3B30', '#34C759', '#FF9500', '#AF52DE', '#5AC8FA', '#FF2D55', '#FFCC00']
+// Brand-derived, and no red: red is recording.
+const PALETTE = ['#1E6A2E', '#3E8ED0', '#E8963F', '#8B74E0', '#2FA58F', '#D9669B', '#7DBB5A', '#4D6656']
 const colorOf = (index: number, own?: string | null) => own ?? PALETTE[index % PALETTE.length]
 const numbers = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
 const EASE = [0.4, 0, 0.2, 1] as const
@@ -46,7 +47,6 @@ export function VisualCard({ visual }: { visual: Visual }) {
 				{visual.kind === 'flow' && <Flow visual={visual} />}
 				{visual.kind === 'timeline' && <Timeline visual={visual} />}
 				{visual.kind === 'tree' && <Tree visual={visual} />}
-				{visual.kind === 'compare' && <Compare visual={visual} />}
 			</motion.figure>
 		</MotionConfig>
 	)
@@ -135,12 +135,20 @@ function Flow({ visual }: { visual: Of<'flow'> }) {
 					<div className="flex flex-wrap justify-center gap-2">
 						{names.map((name) => {
 							const color = colorOf(level)
+							const { into, back } = flowNotes(visual, name, level)
 							return (
 								<span
 									key={name}
-									className="rounded-xl border px-3.5 py-2 text-center text-sm"
+									className="flex flex-col rounded-xl border px-3.5 py-2 text-center text-sm"
 									style={{ borderColor: `${color}8c`, backgroundColor: `${color}1a` }}>
+									{/* The branch that leads here, then the step, then any arrow back. */}
+									{into && <span className="text-xs font-medium text-muted-foreground">{into}</span>}
 									{name}
+									{back.map((note) => (
+										<span key={note} className="text-xs text-muted-foreground">
+											{note}
+										</span>
+									))}
 								</span>
 							)
 						})}
@@ -210,43 +218,5 @@ function Tree({ visual }: { visual: Of<'tree'> }) {
 				</motion.div>
 			</AnimatePresence>
 		</motion.div>
-	)
-}
-
-/** One card per compared item, side by side where there is room. */
-function Compare({ visual }: { visual: Of<'compare'> }) {
-	return (
-		<div className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(14rem,1fr))]">
-			{visual.rows.map((row, i) => {
-				const color = colorOf(i)
-				return (
-					<motion.div key={i} variants={rise} className="space-y-2 rounded-xl border-s-4 bg-muted/50 p-3.5" style={{ borderColor: color }}>
-						<p className="text-sm font-semibold" style={{ color }}>
-							{row[0]}
-						</p>
-						{row.slice(1).map((cell, c) =>
-							cell.trim() ? (
-								<div key={c}>
-									<p className="text-xs text-muted-foreground">{visual.header[c + 1]}</p>
-									<p className="text-sm">{cell}</p>
-								</div>
-							) : null,
-						)}
-					</motion.div>
-				)
-			})}
-		</div>
-	)
-}
-
-/** Shown while the visuals pass runs: the shape of a chart, breathing. */
-export function VisualSkeleton() {
-	return (
-		<div className="not-prose my-6 space-y-3 text-start rounded-2xl border border-border p-5" aria-live="polite">
-			<p className="text-sm text-muted-foreground">{m.visualDrawing()}</p>
-			{[90, 60, 75, 40].map((width) => (
-				<div key={width} className="h-2.5 animate-pulse rounded-full bg-muted" style={{ width: `${width}%` }} />
-			))}
-		</div>
 	)
 }

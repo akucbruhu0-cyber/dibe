@@ -1,4 +1,4 @@
-import { Bot, ChevronRight } from 'lucide-react'
+import { AudioLines, ChevronRight } from 'lucide-react'
 import { m } from '~/paraglide/messages.js'
 import LanguageInput from '~/components/language-input'
 import { Button } from '~/components/ui/button'
@@ -75,7 +75,7 @@ export default function RetranscribeDialog({
 						}}
 						className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/60 px-3 py-2.5 text-start transition-colors duration-150 hover:bg-muted/60">
 						<span className="flex min-w-0 items-center gap-2">
-							<Bot className="h-4 w-4 shrink-0 text-muted-foreground" />
+							<AudioLines className="h-4 w-4 shrink-0 text-muted-foreground" />
 							<span className="min-w-0">
 								<span className="block text-sm text-foreground">{m.selectModel()}</span>
 								<span className="block truncate text-xs text-muted-foreground">{modelName}</span>

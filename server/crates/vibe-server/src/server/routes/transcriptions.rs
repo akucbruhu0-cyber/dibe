@@ -31,10 +31,19 @@ pub(in crate::server) async fn transcriptions(State(state): State<AppState>, mul
         }
     };
     match parse_multipart(multipart, MAX_UPLOAD_SIZE).await {
-        Ok(request) => match crate::server::transcription::transcribe(state.config, model, request).await {
-            Ok(response) => response,
-            Err(response) => response,
-        },
+        Ok(request) => {
+            let transcribe = move || {
+                crate::server::transcription::transcribe(state.config, model, request).unwrap_or_else(|response| response)
+            };
+            match tokio::task::spawn_blocking(transcribe).await {
+                Ok(response) => response,
+                Err(err) => error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    &format!("transcription task failed: {err}"),
+                ),
+            }
+        }
         Err(response) => response,
     }
 }

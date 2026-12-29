@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.dibe.android.R
+import app.dibe.android.ui.theme.LocalDibeColors
 import app.dibe.android.service.Problem
 
 @StringRes
@@ -102,9 +103,9 @@ fun ProblemCard(
     Surface(
         modifier.fillMaxWidth().softShadow(MaterialTheme.shapes.large).semantics { liveRegion = LiveRegionMode.Polite },
         shape = MaterialTheme.shapes.large,
-        // A white card with a faint red wash: it floats like the others, and still reads as a failure.
-        color = MaterialTheme.colorScheme.error.copy(alpha = 0.05f).compositeOver(MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.22f)),
+        // Ink on a faint spark: red is recording, so a failure never wears it.
+        color = MaterialTheme.colorScheme.errorContainer,
+        border = BorderStroke(1.dp, LocalDibeColors.current.spark.copy(alpha = 0.45f)),
     ) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp)) {
             Row(Modifier.padding(end = 8.dp)) {

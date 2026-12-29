@@ -12,6 +12,8 @@ import android.text.StaticLayout
 import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import app.dibe.android.ui.transcript.Visual
+import app.dibe.android.ui.transcript.backNotes
+import app.dibe.android.ui.transcript.branchLabels
 import app.dibe.android.ui.transcript.rtl
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
@@ -40,7 +42,6 @@ internal class VisualDrawing(
             is Visual.Flow -> flow(visual, y)
             is Visual.Timeline -> timeline(visual, y)
             is Visual.Tree -> tree(visual, y)
-            is Visual.Compare -> if (visual.header.size <= 4) table(visual, y) else compare(visual, y)
         }
         height = y + PAD
     }
@@ -165,7 +166,9 @@ internal class VisualDrawing(
                 y += 18f
             }
             // Boxes in rows, each row centred.
-            val boxes = names.map { name ->
+            val boxes = names.map { step ->
+                // The branch that leads here over the step, a way back under it: one centred block.
+                val name = (listOfNotNull(flow.branchLabels(step).takeIf { it.isNotEmpty() }?.joinToString(" / ")) + step + flow.backNotes(step)).joinToString("\n")
                 val l = layout(name, 10f, INK, regular, minOf(inner - 16f, layout(name, 10f, INK, regular, inner).let { lay -> (0 until lay.lineCount).maxOf { lay.getLineWidth(it) } } + 2f), center = true)
                 l to l.width + 16f
             }
@@ -232,48 +235,6 @@ internal class VisualDrawing(
         return y
     }
 
-    /** A comparison of a few columns, and every Markdown table, as a table: a header over hairline-ruled rows. */
-    private fun table(compare: Visual.Compare, top: Float): Float {
-        // The first column names the item; the others carry the longer text.
-        val weights = List(compare.header.size) { if (it == 0) 1f else 1.6f }
-        val unit = inner / weights.sum()
-        val starts = weights.runningFold(0f) { acc, w -> acc + w * unit }
-        fun row(cells: List<String>, y: Float, face: (Int) -> Typeface, color: Int): Float =
-            cells.indices.maxOf { c -> text(cells[c], 10f, color, face(c), starts[c] + 5f, y, weights[c] * unit - 10f).height.toFloat() }
-        var y = top + row(compare.header, top, { bold }, ACCENT) + 6f
-        val headerRule = y
-        ops += { it.drawRect(PAD, headerRule, PAD + inner, headerRule + 1.5f, fill(ACCENT)) }
-        y += 1.5f
-        compare.rows.forEachIndexed { i, cells ->
-            y += 6f + row(cells, y + 6f, { if (it == 0) bold else regular }, INK) + 6f
-            if (i < compare.rows.lastIndex) {
-                val rule = y
-                ops += { it.drawRect(PAD, rule, PAD + inner, rule + 0.75f, fill(LINE)) }
-                y += 0.75f
-            }
-        }
-        return y
-    }
-
-    private fun compare(compare: Visual.Compare, top: Float): Float {
-        var y = top
-        compare.rows.forEachIndexed { i, row ->
-            if (i > 0) y += 8f
-            val cardTop = y
-            val color = colorOf(i, null)
-            y += text(row[0], 10f, color, bold, 9f, y, inner - 9f).height
-            row.drop(1).forEachIndexed { c, cell ->
-                if (cell.isBlank()) return@forEachIndexed
-                y += 2f + text(compare.header[c + 1], 8.5f, MUTED, regular, 9f, y, inner - 9f).height
-                y += text(cell, 10f, INK, regular, 9f, y, inner - 9f).height
-            }
-            val edge = x(0f, 3f)
-            val cardBottom = y
-            ops += { it.drawRoundRect(RectF(edge, cardTop, edge + 3f, cardBottom), 1.5f, 1.5f, fill(color)) }
-        }
-        return y
-    }
-
     private companion object {
         const val PAD = 15f
         const val INK = 0xFF1A1C1F.toInt()
@@ -283,7 +244,7 @@ internal class VisualDrawing(
         const val TINT = 0xFFF1F7F2.toInt()
 
         /** The screen's palette (ui/transcript/VisualViews.kt), so the file matches the app. */
-        val Palette = intArrayOf(0xFF007AFF.toInt(), 0xFFFF3B30.toInt(), 0xFF34C759.toInt(), 0xFFFF9500.toInt(), 0xFFAF52DE.toInt(), 0xFF5AC8FA.toInt(), 0xFFFF2D55.toInt(), 0xFFFFCC00.toInt())
+        val Palette = intArrayOf(0xFF1E6A2E.toInt(), 0xFF3E8ED0.toInt(), 0xFFE8963F.toInt(), 0xFF8B74E0.toInt(), 0xFF2FA58F.toInt(), 0xFFD9669B.toInt(), 0xFF7DBB5A.toInt(), 0xFF4D6656.toInt())
 
         fun colorOf(index: Int, own: Long?) = own?.let { (0xFF000000 or it).toInt() } ?: Palette[index % Palette.size]
 

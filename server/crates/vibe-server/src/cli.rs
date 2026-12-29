@@ -175,6 +175,7 @@ async fn transcribe_command(args: TranscribeArgs, config: AppConfig) -> anyhow::
         audio::ReadOptions {
             enhance_audio: args.enhance_audio,
             verbose: config.verbose(),
+            ..Default::default()
         },
     )?;
     let mut ctx = Engine::load(

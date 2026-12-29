@@ -8,6 +8,7 @@ import android.util.Log
 import app.dibe.android.DibeApp
 import app.dibe.android.app
 import app.dibe.android.models.ModelSpec
+import app.dibe.android.settings.aiLanguage
 import app.dibe.android.ui.settings.isReady
 import kotlinx.coroutines.CancellationException
 import java.io.File
@@ -105,16 +106,9 @@ internal suspend fun DibeApp.autoSummarize(id: String) {
     val ai = settings.settings.value.ai
     // The settings screen's rule, so a keyless local OpenAI-compatible server summarizes too.
     if (!ai.autoSummarize || !ai.isReady()) return
-    try {
-        val record = store.read(id) ?: return
-        val language = resources.configuration.locales[0].getDisplayLanguage(Locale.ENGLISH)
-        val summary = this.ai.summarize(record, ai, language)
-        store.update(id) { it.copy(summary = summary) }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.w(TAG, "auto summary of $id failed", e)
-    }
+    // Part of a recording would read as a summary of all of it.
+    if (store.read(id)?.transcriptionFailed != false) return
+    aiTasks.autoSummarize(id)
 }
 
 /** Names a project from its transcript while it keeps the name the app gave it. Like [autoSummarize], a failure only logs. */
@@ -122,7 +116,7 @@ internal suspend fun DibeApp.autoTitle(id: String) {
     val ai = settings.settings.value.ai
     if (!ai.autoTitle || !ai.isReady()) return
     try {
-        val record = store.read(id) ?: return
+        val record = store.read(id)?.takeUnless { it.transcriptionFailed } ?: return
         if (!isAutoProjectName(record.name) || record.segments.isEmpty()) return
         val title = this.ai.title(record, ai)
         // The user may have renamed it while the model was writing; the store checks under its lock.

@@ -468,8 +468,6 @@
 	"savedProjects": "Sparade projekt",
 	"deleteAllProjects": "Ta bort alla projekt",
 	"deleteAllProjectsInfo": "Tar bort {count} sparade projekt från projektmappen.",
-	"deleteAllProjectsBody": "Ta bort alla {count} sparade projekt? Deras transkriberingar och ljudkopior tas bort. Detta kan inte ångras.",
-	"deleteAllProjectsDone": "{count} projekt togs bort",
 	"deleteAllProjectsFailed": "{count} projekt kunde inte tas bort",
 	"noProjectsYet": "Inget sparat än",
 	"resizeSidebar": "Ändra sidopanelens bredd",

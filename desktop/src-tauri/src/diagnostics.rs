@@ -29,12 +29,3 @@ pub fn get_app_info() -> String {
 
     info
 }
-
-pub fn get_issue_url(logs: String) -> String {
-    let extra_info = get_app_info();
-    format!(
-        "{}/issues/new?labels=bug&title=App+reports+bug&logs={}",
-        crate::config::REPO_URL,
-        urlencoding::encode(&format!("{}\n\n{}", extra_info, logs))
-    )
-}

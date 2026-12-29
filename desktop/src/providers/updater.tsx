@@ -1,11 +1,17 @@
 import * as dialog from '@tauri-apps/plugin-dialog'
 import * as process from '@tauri-apps/plugin-process'
 import { DownloadEvent, Update, check as checkUpdate } from '@tauri-apps/plugin-updater'
-import React, { createContext, useContext, useEffect, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { m } from '~/paraglide/messages.js'
 import { ErrorModalContext } from './error-modal'
 import { ModifyState } from '~/lib/types'
 import { invoke } from '@tauri-apps/api/core'
+import { isBusy } from '~/lib/busy'
+
+/** DIBE can stay open in the tray for days, so one look at launch is not enough. */
+const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
+
+export type UpdateCheck = 'available' | 'latest' | 'failed'
 // Define the context type
 
 /** Dev-only: pretend an update is waiting so the update affordances can be eyeballed. */
@@ -20,6 +26,8 @@ type UpdaterContextType = {
 	manifest?: Update
 	setManifest: ModifyState<Update | undefined>
 	updateApp: () => Promise<void>
+	/** A check the user asked for: unlike the background ones, it reports what it found. */
+	checkNow: () => Promise<UpdateCheck>
 	progress: number | null
 	/** Dev-only switch that fakes `availableUpdate`; always false in release builds. */
 	fakeUpdate: boolean
@@ -34,6 +42,7 @@ export const UpdaterContext = createContext<UpdaterContextType>({
 	setUpdating: () => {},
 	setManifest: () => {},
 	updateApp: async () => {},
+	checkNow: async () => 'latest',
 	progress: null,
 	fakeUpdate: false,
 	setFakeUpdate: () => {},
@@ -71,22 +80,31 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
 		}
 	}, [partSize])
 
-	useEffect(() => {
-		// Check for new updates
-		async function checkForUpdates() {
-			try {
-				// The fork ships without update endpoints, so this check fails quietly (caught below) and no update UI appears.
-				const newUpdate = await checkUpdate()
-				if (newUpdate) {
-					setAvailableUpdate(newUpdate?.available)
-					setUpdate(newUpdate)
-				}
-			} catch (error) {
-				console.error(error)
-			}
+	const checkNow = useCallback(async (): Promise<UpdateCheck> => {
+		try {
+			const newUpdate = await checkUpdate()
+			if (!newUpdate) return 'latest'
+			setAvailableUpdate(true)
+			setUpdate(newUpdate)
+			return 'available'
+		} catch (error) {
+			console.error('update check failed:', error)
+			return 'failed'
 		}
-		checkForUpdates()
 	}, [])
+
+	useEffect(() => {
+		void checkNow()
+		const timer = window.setInterval(() => void checkNow(), CHECK_EVERY_MS)
+		return () => window.clearInterval(timer)
+	}, [checkNow])
+
+	/** Says why the update waits, when it has to. */
+	async function waitsForWork() {
+		if (!isBusy()) return false
+		await dialog.message(m.updateWhileBusy(), { title: m.updateVersion(), kind: 'info' })
+		return true
+	}
 
 	async function askForRelaunch() {
 		const shouldRelaunch = await dialog.ask(m.askForRelaunchBody(), {
@@ -95,7 +113,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
 			cancelLabel: m.cancelRelaunch(),
 			okLabel: m.confirmRelaunch(),
 		})
-		if (shouldRelaunch) {
+		if (shouldRelaunch && !(await waitsForWork())) {
 			console.info('relaunch....')
 			await process.relaunch()
 		}
@@ -119,20 +137,30 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
 		setProgress(0)
 		console.info(`Installing update ${update?.version}, ${update?.date}, ${update?.body}`)
 		await update?.download(onDownloadEvent)
+		// Work may have started during the download. Nothing is installed over it; the next click retries.
+		if (await waitsForWork()) {
+			resetProgress()
+			return
+		}
 		// Windows cannot replace the bundled server.exe while it is running. Stop it
 		// only after the update has downloaded so transcription remains available
 		// while the (potentially long) download is in progress.
 		await invoke('stop_api_server')
 		await update?.install()
-		setUpdating(false)
-		setTotal(null)
-		setPartSize(null)
-		setProgress(null)
+		resetProgress()
 		await askForRelaunch()
 		setAvailableUpdate(false)
 	}
 
+	function resetProgress() {
+		setUpdating(false)
+		setTotal(null)
+		setPartSize(null)
+		setProgress(null)
+	}
+
 	async function updateApp() {
+		if (await waitsForWork()) return
 		if (fakeUpdate && !update) {
 			await dialog.message('This is a faked update (dev mode). No download will happen.', { title: m.updateVersion(), kind: 'info' })
 			return
@@ -166,6 +194,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
 				updating,
 				setUpdating,
 				updateApp,
+				checkNow,
 				progress,
 			}}>
 			{children}

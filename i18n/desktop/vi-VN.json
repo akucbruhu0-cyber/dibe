@@ -468,8 +468,6 @@
 	"savedProjects": "Dự án đã lưu",
 	"deleteAllProjects": "Xóa tất cả dự án",
 	"deleteAllProjectsInfo": "Xóa {count} dự án đã lưu khỏi thư mục dự án.",
-	"deleteAllProjectsBody": "Xóa tất cả {count} dự án đã lưu? Bản phiên âm và bản sao âm thanh của chúng sẽ bị xóa. Không thể hoàn tác thao tác này.",
-	"deleteAllProjectsDone": "Đã xóa {count} dự án",
 	"deleteAllProjectsFailed": "Không thể xóa {count} dự án",
 	"noProjectsYet": "Chưa có gì được lưu",
 	"resizeSidebar": "Đổi kích thước thanh bên",

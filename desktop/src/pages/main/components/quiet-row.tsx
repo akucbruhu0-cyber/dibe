@@ -1,4 +1,4 @@
-import { Bot, ChevronRight, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { AudioLines, ChevronRight, SlidersHorizontal } from 'lucide-react'
 import { useState } from 'react'
 import { m } from '~/paraglide/messages.js'
 import LanguageInput from '~/components/language-input'
@@ -66,14 +66,14 @@ export default function QuietRow() {
 					</div>
 					<Button variant="ghost" size="sm" className="mt-3 w-full justify-between rounded-xl px-3" onClick={() => openSection('tuning')}>
 						<span className="flex items-center gap-2">
-							<Sparkles className="h-3.5 w-3.5 text-muted-foreground" />
+							<SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
 							{m.fineTuning()}
 						</span>
 						<ChevronRight className="h-3.5 w-3.5" />
 					</Button>
 					<Button variant="ghost" size="sm" className="mt-1 w-full justify-between rounded-xl px-3" onClick={() => openSection('models')}>
 						<span className="flex items-center gap-2">
-							<Bot className="h-3.5 w-3.5 text-muted-foreground" />
+							<AudioLines className="h-3.5 w-3.5 text-muted-foreground" />
 							{m.selectModel()}
 						</span>
 						<ChevronRight className="h-3.5 w-3.5" />

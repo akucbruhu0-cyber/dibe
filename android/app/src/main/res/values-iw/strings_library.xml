@@ -8,7 +8,6 @@
     <string name="lib_copy">העתקה</string>
     <string name="lib_delete">מחיקה</string>
     <string name="lib_delete_title">למחוק את התמלול?</string>
-    <string name="lib_delete_body">“%1$s” וההקלטה שלו יימחקו מהטלפון. אי אפשר לבטל את הפעולה.</string>
     <string name="lib_done">סיום</string>
     <string name="lib_more_actions">אפשרויות נוספות</string>
     <string name="lib_more_actions_for">אפשרויות נוספות עבור %1$s</string>
@@ -191,5 +190,6 @@
     <string name="models_action_failed">משהו השתבש. נסו שוב.</string>
     <string name="transcript_busy_transcribing">התמלול הזה מתומלל עכשיו מהשמע שלו. אפשר לשנות את שמו או למחוק אותו כשזה יסתיים.</string>
     <string name="transcript_untranscribed">ההקלטה נשמרה בלי טקסט (האפליקציה נסגרה בזמן ההקלטה).</string>
+    <string name="transcript_failed">תמלול ההקלטה נכשל, ולכן הטקסט חסר או חלקי.</string>
     <string name="transcript_transcribe_now">לתמלל עכשיו</string>
 </resources>

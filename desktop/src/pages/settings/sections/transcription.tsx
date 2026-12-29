@@ -10,7 +10,7 @@ import { Switch } from '~/components/ui/switch'
 import { deleteAllTranscripts, listTranscripts, notifyTranscriptsChanged, TRANSCRIPTS_CHANGED_EVENT } from '~/lib/transcripts-store'
 import { ActionRow, SettingsGroup, SettingsRow, type SettingsViewModel } from './shared'
 
-/** Bulk cleanup for the projects folder: one row, one confirmation, everything Vibe saved goes. */
+/** Bulk cleanup for the projects folder: one row, one confirmation, everything DIBE saved goes to the trash for a day. */
 function DeleteAllProjectsRow({ projectsPath }: { projectsPath: string | null }) {
 	const [count, setCount] = useState<number | null>(null)
 	const [deleting, setDeleting] = useState(false)
@@ -74,6 +74,14 @@ export function TranscriptionSection({ vm, onOpenAutoExport }: { vm: SettingsVie
 						</Button>
 						<Switch checked={autoExport.enabled} onCheckedChange={(enabled) => vm.preference.setAutoExport({ ...autoExport, enabled })} />
 					</div>
+				</SettingsRow>
+				<SettingsRow label={m.includeSubFolders()} description={m.includeSubFoldersInfo()}>
+					<Switch
+						checked={vm.preference.advancedTranscribeOptions.includeSubFolders}
+						onCheckedChange={(includeSubFolders) =>
+							vm.preference.setAdvancedTranscribeOptions({ ...vm.preference.advancedTranscribeOptions, includeSubFolders })
+						}
+					/>
 				</SettingsRow>
 				<SettingsRow label={m.playSoundOnFinish()}>
 					<Switch checked={vm.preference.soundOnFinish} onCheckedChange={vm.preference.setSoundOnFinish} />

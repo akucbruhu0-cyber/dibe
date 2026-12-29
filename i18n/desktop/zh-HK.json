@@ -468,8 +468,6 @@
 	"savedProjects": "已儲存的項目",
 	"deleteAllProjects": "刪除所有項目",
 	"deleteAllProjectsInfo": "從項目資料夾中移除 {count} 個已儲存的項目。",
-	"deleteAllProjectsBody": "要刪除全部 {count} 個已儲存的項目嗎？它們的轉錄和音頻副本都會被移除。此操作無法復原。",
-	"deleteAllProjectsDone": "已刪除 {count} 個項目",
 	"deleteAllProjectsFailed": "{count} 個項目無法刪除",
 	"noProjectsYet": "還沒有儲存任何內容",
 	"resizeSidebar": "調整側邊欄闊度",

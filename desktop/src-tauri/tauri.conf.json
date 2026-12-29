@@ -2,7 +2,7 @@
 	"$schema": "./gen/schemas/desktop-schema.json",
 	"productName": "DIBE",
 	"mainBinaryName": "dibe",
-	"version": "1.4.0",
+	"version": "1.5.0",
 	"identifier": "io.github.akucbruhu0-cyber.dibe",
 	"app": {
 		"macOSPrivateApi": true,
@@ -37,8 +37,8 @@
 	},
 	"plugins": {
 		"updater": {
-			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZFNTJENkIxNTM4NTQxODgKUldTSVFZVlRzZFpTL21VWTBzak1IMTA1ZjdNVHA0MXQ3Y20wa2F2U24zVGl6WUUvTGVoQi8wN1kK",
-			"endpoints": []
+			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4QUM4M0IxRjNEMEVDMzEKUldReDdORHpzWU9zZU5TNlU3b0h4Y3VKOHh1aEVlYS9MOXd1MjQ2WGIwMlpISXhYRDhsRFJhREEK",
+			"endpoints": ["https://github.com/akucbruhu0-cyber/dibe/releases/latest/download/latest.json"]
 		},
 		"deep-link": {
 			"mobile": [],
